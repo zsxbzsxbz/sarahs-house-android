@@ -7,6 +7,11 @@ permissions:
   actions: read
   contents: read
 
+env:
+  # 加速开关：1 = 强制 Mono 脚本后端（跳过 IL2CPP，能省 15~40 分钟，适合先验证能出 APK）
+  #           0 = 用工程原设置（IL2CPP，以后要出正式包再改回 0）
+  FORCE_MONO: "1"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,7 +20,9 @@ jobs:
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell \
+            /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono
           docker system prune -af --volumes || true
           sudo apt-get clean
           df -h /
@@ -26,7 +33,7 @@ jobs:
           if [ "$(swapon --show --noheadings | wc -l)" = "0" ]; then
             sudo fallocate -l 8G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=8192
             sudo chmod 600 /swapfile2
-            sudo mkswap /swapfile2
+sudo mkswap /swapfile2
             sudo swapon /swapfile2
           fi
           free -h
@@ -41,6 +48,7 @@ jobs:
           mkdir -p work && cd work
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
           echo "RUN_ID=$RUN_ID"
+          echo "EXPORT_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
           mkdir -p proj
           unzip -q dl/UnityProject.zip 'ExportedProject/*' -d proj
@@ -52,7 +60,7 @@ jobs:
       - name: Install GameCI CLI
         run: |
           curl -fsSL https://raw.githubusercontent.com/game-ci/cli/main/install.sh | sh
-          echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
+echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
           ls -la "$HOME/.game-ci/bin"
 
       - name: Check Unity secrets
@@ -75,7 +83,7 @@ jobs:
           print('password_is_ascii_letters_digits =', p2.isascii() and p2.isalnum())
           if not e2 or not p2:
               raise SystemExit('ERROR: UNITY_EMAIL or UNITY_PASSWORD secret is empty')
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write('UNITY_EMAIL=' + e2 + '\n')
               f.write('UNITY_PASSWORD=' + p2 + '\n')
           EOF
@@ -100,7 +108,7 @@ jobs:
                   break
           if idx is None:
               print('PATCH: no OnCameraPreCull found, skip')
-          else:
+else:
               start = idx
               j = idx - 1
               while j >= 0 and lines[j].strip().startswith('['):
@@ -121,6 +129,79 @@ jobs:
           print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
           EOF
 
+      - name: Force Mono scripting backend (skip IL2CPP)
+        if: env.FORCE_MONO == '1'
+        run: |
+          python3 - <<'EOF'
+p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+
+          def show(tag):
+              lines = s.splitlines()
+              for i, l in enumerate(lines):
+                  if l.strip().startswith('scriptingBackend'):
+                      print(tag, 'scriptingBackend block:')
+                      for x in lines[i:i + 8]:
+                          print('   ', x)
+                      return
+              print(tag, 'scriptingBackend: (not found)')
+
+          show('BEFORE')
+
+          lines = s.splitlines(keepends=True)
+          idx = None
+          for i, l in enumerate(lines):
+              if l.strip().startswith('scriptingBackend:'):
+                  idx = i
+                  break
+          if idx is None:
+              raise SystemExit('ERROR: scriptingBackend not found in ProjectSettings.asset')
+
+          header = lines[idx]
+          base_indent = header[:len(header) - len(header.lstrip())]
+          child_indent = base_indent + '  '
+if '{}' in header:
+              header = header.replace('{}', '').rstrip() + '\n'
+
+          j = idx + 1
+          while j < len(lines):
+              t = lines[j]
+              if t.strip() == '':
+                  j += 1
+                  continue
+              if len(t) - len(t.lstrip()) <= len(base_indent):
+                  break
+              j += 1
+
+          block = lines[idx + 1:j]
+          new_block = []
+          found = False
+          for b in block:
+              if b.strip().startswith('Android:'):
+                  new_block.append(child_indent + 'Android: 0\n')
+                  found = True
+              else:
+                  new_block.append(b)
+          if not found:
+              new_block.append(child_indent + 'Android: 0\n')
+
+          lines[idx] = header
+          lines[idx + 1:j] = new_block
+          s = ''.join(lines)
+          open(p, 'w', encoding='utf-8').write(s)
+          show('AFTER')
+          print('MONO FORCED: Android scripting backend = 0 (Mono)')
+EOF
+
+      - name: Restore Unity Library cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: work/proj/ExportedProject/Library
+          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-${{ github.run_id }}
+          restore-keys: |
+            unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-
+
       - name: Build Android APK
         run: |
           game-ci --version || true
@@ -136,7 +217,7 @@ jobs:
             if kill -0 $BG 2>/dev/null; then
               echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log 2>/dev/null) ==="
               ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -6 | cut -c1-150 || true
-              free -m | sed -n '2p' || true
+free -m | sed -n '2p' || true
               df -h / | tail -1 || true
             fi
           done
@@ -154,6 +235,14 @@ jobs:
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
           exit $RC
+
+      - name: Save Unity Library cache
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: work/proj/ExportedProject/Library
+          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-${{ github.run_id }}
 
       - name: Upload APK
         if: always()
