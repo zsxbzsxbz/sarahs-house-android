@@ -61,24 +61,34 @@ jobs:
       - name: Load game and export Unity project
         run: |
           set -euo pipefail
-          cd work
-          GAME_DIR=$(dirname "$(find extracted -name GameAssembly.dll -print -quit)")
+          ROOT="$PWD"
+          AR="$ROOT/ar/AssetRipper.GUI.Free"
+          GAME_DIR=$(dirname "$(find "$ROOT/work/extracted" -name GameAssembly.dll -print -quit)")
           echo "GAME_DIR=$GAME_DIR"
-          ./ar/AssetRipper.GUI.Free --headless --port 8123 --log-path "$PWD/ar/ripper.log" > "$PWD/ar/server.log" 2>&1 &
-          for i in $(seq 1 30); do
-            curl -s -o /dev/null http://127.0.0.1:8123/ && break
+          "$AR" --headless --port 8123 --log-path "$ROOT/ar/ripper.log" > "$ROOT/ar/server.log" 2>&1 &
+          AR_PID=$!
+          READY=0
+          for i in $(seq 1 60); do
+            if curl -s -o /dev/null http://127.0.0.1:8123/; then READY=1; break; fi
+            kill -0 "$AR_PID" 2>/dev/null || break
             sleep 2
           done
+          if [ "$READY" != "1" ]; then
+            echo "AssetRipper server did not start"
+            tail -80 "$ROOT/ar/server.log" || true
+            exit 1
+          fi
+          echo "AssetRipper server ready"
           code=$(curl -sS -o /dev/null -w "%{http_code}" -X POST --data-urlencode "Path=$GAME_DIR" http://127.0.0.1:8123/LoadFolder)
           echo "LoadFolder HTTP $code"
-          if [ "$code" != "302" ]; then tail -80 ar/server.log; exit 1; fi
-          mkdir -p export
-          code=$(curl -sS -o /dev/null -w "%{http_code}" -X POST --data-urlencode "Path=$PWD/export/UnityProject" --data "CreateSubfolder=false" http://127.0.0.1:8123/Export/UnityProject)
+          if [ "$code" != "302" ]; then tail -80 "$ROOT/ar/server.log"; exit 1; fi
+          mkdir -p "$ROOT/work/export"
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 9000 -X POST --data-urlencode "Path=$ROOT/work/export/UnityProject" --data "CreateSubfolder=false" http://127.0.0.1:8123/Export/UnityProject)
           echo "Export HTTP $code"
-          if [ "$code" != "302" ]; then tail -80 ar/server.log; exit 1; fi
-          du -sh export/UnityProject
-          ls export/UnityProject | head -20
-          tail -15 ar/server.log
+          if [ "$code" != "302" ]; then tail -80 "$ROOT/ar/server.log"; exit 1; fi
+          du -sh "$ROOT/work/export/UnityProject"
+          ls "$ROOT/work/export/UnityProject" | head -20
+          tail -15 "$ROOT/ar/server.log"
 
       - name: Zip exported project
         run: |
