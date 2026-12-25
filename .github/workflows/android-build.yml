@@ -22,7 +22,9 @@ jobs:
           sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost \
             /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell \
             /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono \
-            /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules
+            /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules \
+            /usr/local/aws-cli /usr/local/aws /opt/az /usr/lib/jvm /usr/share/sbt \
+            /usr/local/rustup /usr/local/cargo /home/runner/.cache /home/runner/.npm
           docker system prune -af --volumes || true
           docker builder prune -af || true
           sudo apt-get clean
@@ -58,21 +60,22 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: Add extra swap (16G) to survive memory spikes
+      - name: Add swap (10G) to survive memory spikes
         run: |
           free -h
-          SWAP_DEV=/swapfile2
-          MNT_AVAIL=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc '0-9' || true)
-          if [ -n "$MNT_AVAIL" ] && [ "$MNT_AVAIL" -ge 20 ]; then
-            SWAP_DEV=/mnt/swapfile2
-          fi
-          DIR=$(dirname "$SWAP_DEV")
+          for f in $(swapon --show=NAME --noheadings 2>/dev/null || true); do
+            if [ -f "$f" ]; then
+              sudo swapoff "$f" 2>/dev/null || true
+              sudo rm -f "$f" 2>/dev/null || true
+            fi
+          done
+          SWAP_DEV=/mnt/swapfile2
+          DIR=/mnt
           AVAIL_GB=$(df --output=avail -BG "$DIR" | tail -1 | tr -dc '0-9')
           SIZE_GB=$((AVAIL_GB - 5))
-          if [ "$SIZE_GB" -gt 16 ]; then SIZE_GB=16; fi
-          if [ "$SIZE_GB" -lt 4 ]; then SIZE_GB=4; fi
+          if [ "$SIZE_GB" -gt 10 ]; then SIZE_GB=10; fi
+          if [ "$SIZE_GB" -lt 2 ]; then SIZE_GB=2; fi
           echo "Creating ${SIZE_GB}G swap at ${SWAP_DEV} (avail ${AVAIL_GB}G on ${DIR})"
-          sudo swapoff "$SWAP_DEV" 2>/dev/null || true
           sudo rm -f "$SWAP_DEV"
           sudo fallocate -l "${SIZE_GB}G" "$SWAP_DEV" || sudo dd if=/dev/zero of="$SWAP_DEV" bs=1M count=$((SIZE_GB * 1024)) status=none
           sudo chmod 600 "$SWAP_DEV"
@@ -287,6 +290,7 @@ jobs:
           key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
 
       - name: Build Android APK
+        timeout-minutes: 240
         run: |
           game-ci --version || true
           cd /mnt/work
@@ -300,19 +304,24 @@ jobs:
               --versioning-strategy None \
               --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
           BG=$!
-          while kill -0 $BG 2>/dev/null; do
-            sleep 60
-            if kill -0 $BG 2>/dev/null; then
-              echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log 2>/dev/null) ==="
-              ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -5 | cut -c1-150 || true
-              echo "-top-mem-"
-              ps -eo rss,comm,args --sort=-rss 2>/dev/null | head -4 | cut -c1-120 || true
-              free -m | sed -n '2,3p' || true
-              df -h / 2>/dev/null | tail -1 || true
-              df -h /mnt 2>/dev/null | tail -1 || true
-            fi
-          done
-          wait $BG
+          (
+            while kill -0 "$BG" 2>/dev/null; do
+              sleep 60
+              kill -0 "$BG" 2>/dev/null || break
+              LOGN=$(timeout 5 wc -l < build.log 2>/dev/null | tr -dc '0-9')
+              TOP=$(timeout 5 ps -eo pcpu,pmem,rss,comm --sort=-pcpu 2>/dev/null | awk 'NR==2{printf "%s %s%% %dMB", $4, $1, $3/1024}')
+              MEM=$(timeout 5 free -m 2>/dev/null | awk 'NR==2{printf "used=%sMB avail=%sMB", $3, $7}')
+              SWP=$(timeout 5 free -m 2>/dev/null | awk 'NR==3{printf "used=%sMB", $3}')
+              DISKR=$(timeout 5 df -h / 2>/dev/null | awk 'NR==2{printf "%s used, %s free (%s)", $3, $4, $5}')
+              DISKM=$(timeout 5 df -h /mnt 2>/dev/null | awk 'NR==2{printf "%s free", $4}')
+              echo "=== heartbeat $(date -u +%H:%M:%S) | log=${LOGN:-?} lines | top=${TOP:-?} | mem ${MEM:-?} sw ${SWP:-?} | / ${DISKR:-?} | /mnt ${DISKM:-?} ==="
+            done
+          ) &
+          HB=$!
+          wait "$BG"
+          pkill -TERM -P "$HB" 2>/dev/null || true
+          kill "$HB" 2>/dev/null || true
+          wait "$HB" 2>/dev/null || true
           sleep 2
           RC=$(cat build.rc 2>/dev/null || echo 1)
           echo "===== build exit code: $RC ====="
@@ -341,14 +350,6 @@ jobs:
           fi
           exit $RC
 
-      - name: Save Unity Library cache (IL2CPP ARM64)
-        if: always() && steps.cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: /mnt/work/proj/ExportedProject/Library
-          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
-
       - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
@@ -360,3 +361,11 @@ jobs:
             /mnt/work/build.log
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Save Unity Library cache (IL2CPP ARM64)
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /mnt/work/proj/ExportedProject/Library
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
