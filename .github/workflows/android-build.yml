@@ -21,10 +21,42 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost \
             /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell \
-            /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono
+            /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono \
+            /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules
           docker system prune -af --volumes || true
+          docker builder prune -af || true
           sudo apt-get clean
-          df -h /
+          sudo rm -rf /var/lib/apt/lists/*
+          df -h
+
+      - name: Relocate Docker to /mnt if available
+        run: |
+          df -h
+          MNT_AVAIL=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+          echo "MNT_AVAIL_GB=${MNT_AVAIL:-none}"
+          if [ -n "$MNT_AVAIL" ] && [ "$MNT_AVAIL" -ge 30 ]; then
+            sudo mkdir -p /mnt/docker /mnt/tmp
+            sudo chown "$USER":"$USER" /mnt/tmp
+            sudo systemctl stop docker.socket docker.service || true
+            sudo rm -rf /var/lib/docker
+            sudo mkdir -p /etc/docker
+            echo '{"data-root":"/mnt/docker"}' | sudo tee /etc/docker/daemon.json >/dev/null
+            sudo systemctl start docker.service
+            sleep 3
+            if docker info --format 'DockerRootDir={{.DockerRootDir}}' | grep -q '/mnt/docker'; then
+              echo "RUNNER_TEMP=/mnt/tmp" >> "$GITHUB_ENV"
+              echo "DOCKER_ON_MNT=1" >> "$GITHUB_ENV"
+              echo "OK: docker data-root moved to /mnt/docker"
+            else
+              echo "WARN: docker not on /mnt, reverting"
+              sudo systemctl stop docker.socket docker.service || true
+              echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+              sudo systemctl start docker.service
+            fi
+          else
+            echo "SKIP: /mnt missing or < 30GB free; stay on root disk"
+          fi
+          df -h / /mnt 2>/dev/null || df -h
 
       - name: Add swap if missing
         run: |
