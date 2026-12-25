@@ -1,0 +1,67 @@
+name: Build Android APK (GameCI)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /var/lib/docker /var/lib/containerd
+          sudo apt-get clean
+          df -h /
+
+      - name: Add swap if missing
+        run: |
+          free -h
+          if [ "$(swapon --show --noheadings | wc -l)" = "0" ]; then
+            sudo fallocate -l 8G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=8192
+            sudo chmod 600 /swapfile2
+            sudo mkswap /swapfile2
+            sudo swapon /swapfile2
+          fi
+          free -h
+
+      - name: Download and unzip exported project
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work && cd work
+          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
+          echo "RUN_ID=$RUN_ID"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
+          mkdir -p proj
+          unzip -q dl/UnityProject.zip 'ExportedProject/*' -d proj
+          rm -rf dl
+          du -sh proj/ExportedProject
+          cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
+          df -h /
+
+      - name: Build Android APK
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: work/proj/ExportedProject
+          targetPlatform: Android
+          buildName: SarahsHouse
+          buildsPath: build
+          allowDirtyBuild: true
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: build/Android
+          if-no-files-found: warn
+          retention-days: 7
