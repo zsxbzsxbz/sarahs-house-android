@@ -224,12 +224,44 @@ jobs:
           print('MONO FORCED: Android scripting backend = 0 (Mono)')
           EOF
 
+      - name: Set Android target architectures
+        run: |
+          python3 - <<'EOF'
+          p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          print('BEFORE:')
+          for i, l in enumerate(lines):
+              if 'AndroidTargetArchitectures' in l:
+                  print('  line %d: %s' % (i + 1, l.rstrip()))
+          hit = False
+          for i, l in enumerate(lines):
+              if l.strip().startswith('AndroidTargetArchitectures:'):
+                  indent = l[:len(l) - len(l.lstrip())]
+                  lines[i] = indent + 'AndroidTargetArchitectures: 3\n'
+                  hit = True
+                  break
+          if not hit:
+              for i, l in enumerate(lines):
+                  if l.strip() == 'PlayerSettings:':
+                      lines.insert(i + 1, '  AndroidTargetArchitectures: 3\n')
+                      hit = True
+                      break
+          if not hit:
+              raise SystemExit('ERROR: PlayerSettings block not found')
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          for i, l in enumerate(lines):
+              if 'AndroidTargetArchitectures' in l:
+                  print('AFTER line %d: %s' % (i + 1, l.rstrip()))
+          print('TARGET ARCH SET: 3 = ARMv7 + ARM64')
+          EOF
+
       - name: Restore Unity Library cache
         id: cache
         uses: actions/cache/restore@v4
         with:
           path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-${{ github.run_id }}
+          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1
           restore-keys: |
             unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-
 
@@ -277,7 +309,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-${{ github.run_id }}
+          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1
 
       - name: Upload APK
         if: always()
