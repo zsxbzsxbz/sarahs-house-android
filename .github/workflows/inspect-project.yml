@@ -13,13 +13,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /var/lib/docker /var/lib/containerd
-          sudo apt-get clean
-          df -h /
-
-      - name: Download and unzip
+      - name: Download artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -27,37 +21,61 @@ jobs:
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
           echo "RUN_ID=$RUN_ID"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
-          mkdir -p proj
-          unzip -q dl/UnityProject.zip -d proj
-          df -h /
+          ls -la dl
 
-      - name: Directory tree (depth 3)
+      - name: Zip listing stats
         run: |
-          cd work/proj
-          echo "===== top ====="; ls -la
-          echo "===== dirs depth<=3 ====="
-          find . -maxdepth 3 -type d | sort | head -250
-          echo "===== ExportedProject ====="; ls -la ExportedProject
-          echo "===== Assets ====="; ls -la ExportedProject/Assets
-          echo "===== ProjectSettings ====="; ls -la ExportedProject/ProjectSettings
-          echo "===== Packages ====="; ls -la ExportedProject/Packages
-          echo "===== AuxiliaryFiles ====="; ls -la AuxiliaryFiles
+          cd work
+          unzip -l dl/UnityProject.zip > zip_list.txt
+          head -4 zip_list.txt
+          tail -2 zip_list.txt
+          echo "===== top-level ====="
+          awk 'NR>3 {print $4}' zip_list.txt | awk -F/ 'NF>=2{print $1}' | sort | uniq -c | sort -rn
+          echo "===== assembly-csharp dll? ====="
+          grep -i 'Assembly-CSharp.dll' zip_list.txt | head -10 || echo none
+          echo "===== asmdef files ====="
+          grep -i 'asmdef' zip_list.txt | head -20 || echo none
 
-      - name: Sizes, versions, counts
+      - name: Extract scripts and settings only
         run: |
-          cd work/proj
-          du -sh ExportedProject/Assets/* 2>/dev/null | sort -h | tail -40
-          echo "===== ProjectVersion ====="; cat ExportedProject/ProjectSettings/ProjectVersion.txt || true
-          echo "===== manifest.json ====="; head -120 ExportedProject/Packages/manifest.json || true
-          echo "===== cs count ====="; find ExportedProject -name "*.cs" | wc -l
-          echo "===== scenes ====="; find ExportedProject -name "*.unity" | head -40
-          echo "===== cs dirs ====="; find ExportedProject -name "*.cs" -printf '%h\n' | sort | uniq -c | sort -rn | head -30
-          echo "===== dlls ====="; find ExportedProject -name "*.dll" | head -40
+          cd work
+          mkdir -p mini
+          unzip -q dl/UnityProject.zip 'ExportedProject/Assets/Scripts/*' 'ExportedProject/Assets/Editor/*' 'ExportedProject/Assets/Resources/*' 'ExportedProject/Assets/StreamingAssets/*' 'ExportedProject/Packages/*' 'ExportedProject/ProjectSettings/*' 'ExportedProject/Assets/Plugins/*' -d mini
+          echo "extracted files:"; find mini -type f | wc -l
+          du -sh mini
 
-      - name: Sample scripts and settings
+      - name: Script content analysis
         run: |
-          cd work/proj
-          echo "===== sample cs ====="
-          S=$(find ExportedProject/Assets -name "*.cs" | head -1); echo "$S"; head -80 "$S" || true
-          echo "===== cs files (first 60) ====="
-          find ExportedProject/Assets -name "*.cs" | head -60
+          cd work/mini/ExportedProject/Assets/Scripts
+          echo "===== Scripts subdirs ====="
+          find . -maxdepth 2 -type d | sort
+          cd Assembly-CSharp
+          echo "===== cs files & lines ====="
+          find . -name '*.cs' | wc -l
+          find . -name '*.cs' -exec cat {} + | wc -l
+          echo "===== marker counts ====="
+          echo "files with NotImplementedException:"; grep -rl 'NotImplementedException' . | wc -l
+          echo "files with throw null:"; grep -rl 'throw null' . | wc -l
+          echo "lines with extern:"; grep -rn 'extern ' . | wc -l
+          echo "===== Timer.cs ====="
+          head -100 Timer.cs 2>/dev/null || true
+          echo "===== DialogItem.cs ====="
+          head -100 DialogItem.cs 2>/dev/null || true
+          echo "===== ChatManager.cs ====="
+          head -100 ChatManager.cs 2>/dev/null || true
+
+      - name: Plugins, Editor, packages, build settings
+        run: |
+          cd work/mini/ExportedProject
+          echo "===== Plugins ====="
+          ls -la Assets/Plugins
+          echo "===== Editor ====="
+          find Assets/Editor -type f
+          echo "===== StreamingAssets ====="
+          find Assets/StreamingAssets -type f | head -40
+          echo "===== Resources ====="
+          ls Assets/Resources | head -40
+          echo "===== manifest.json ====="
+          cat Packages/manifest.json
+          echo "===== EditorBuildSettings.asset ====="
+          cat ProjectSettings/EditorBuildSettings.asset
