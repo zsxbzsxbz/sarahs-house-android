@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  # 1 = Mono backend (fast, skip IL2CPP) | 0 = project default (IL2CPP)
-  FORCE_MONO: "1"
+  # 0 = IL2CPP (required for ARM64) | 1 = Mono (fast, ARMv7 only)
+  FORCE_MONO: "0"
 
 jobs:
   build:
@@ -58,16 +58,29 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: Add swap if missing
+      - name: Add extra swap (16G) to survive memory spikes
         run: |
           free -h
-          if [ "$(swapon --show --noheadings | wc -l)" = "0" ]; then
-            sudo fallocate -l 8G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=8192
-            sudo chmod 600 /swapfile2
-            sudo mkswap /swapfile2
-            sudo swapon /swapfile2
+          SWAP_DEV=/swapfile2
+          MNT_AVAIL=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+          if [ -n "$MNT_AVAIL" ] && [ "$MNT_AVAIL" -ge 20 ]; then
+            SWAP_DEV=/mnt/swapfile2
           fi
+          DIR=$(dirname "$SWAP_DEV")
+          AVAIL_GB=$(df --output=avail -BG "$DIR" | tail -1 | tr -dc '0-9')
+          SIZE_GB=$((AVAIL_GB - 5))
+          if [ "$SIZE_GB" -gt 16 ]; then SIZE_GB=16; fi
+          if [ "$SIZE_GB" -lt 4 ]; then SIZE_GB=4; fi
+          echo "Creating ${SIZE_GB}G swap at ${SWAP_DEV} (avail ${AVAIL_GB}G on ${DIR})"
+          sudo swapoff "$SWAP_DEV" 2>/dev/null || true
+          sudo rm -f "$SWAP_DEV"
+          sudo fallocate -l "${SIZE_GB}G" "$SWAP_DEV" || sudo dd if=/dev/zero of="$SWAP_DEV" bs=1M count=$((SIZE_GB * 1024)) status=none
+          sudo chmod 600 "$SWAP_DEV"
+          sudo mkswap "$SWAP_DEV"
+          sudo swapon "$SWAP_DEV"
+          sudo sysctl vm.swappiness=100 2>/dev/null || true
           free -h
+          swapon --show
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -160,10 +173,14 @@ jobs:
           print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
           EOF
 
-      - name: Force Mono scripting backend (skip IL2CPP)
-        if: env.FORCE_MONO == '1'
+      - name: Set Android scripting backend from FORCE_MONO
+        env:
+          FORCE_MONO: ${{ env.FORCE_MONO }}
         run: |
           python3 - <<'EOF'
+          import os
+          val = '0' if os.environ.get('FORCE_MONO') == '1' else '1'
+          label = 'Mono (ARMv7 only)' if val == '0' else 'IL2CPP (ARM64)'
           p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
 
@@ -209,24 +226,29 @@ jobs:
           found = False
           for b in block:
               if b.strip().startswith('Android:'):
-                  new_block.append(child_indent + 'Android: 0\n')
+                  new_block.append(child_indent + 'Android: ' + val + '\n')
                   found = True
               else:
                   new_block.append(b)
           if not found:
-              new_block.append(child_indent + 'Android: 0\n')
+              new_block.append(child_indent + 'Android: ' + val + '\n')
 
           lines[idx] = header
           lines[idx + 1:j] = new_block
           s = ''.join(lines)
           open(p, 'w', encoding='utf-8').write(s)
           show('AFTER')
-          print('MONO FORCED: Android scripting backend = 0 (Mono)')
+          print('SCRIPTING BACKEND SET: ' + val + ' = ' + label)
           EOF
 
-      - name: Set Android target architectures
+      - name: Set Android target architecture from FORCE_MONO
+        env:
+          FORCE_MONO: ${{ env.FORCE_MONO }}
         run: |
           python3 - <<'EOF'
+          import os
+          val = '1' if os.environ.get('FORCE_MONO') == '1' else '2'
+          label = '1 = ARMv7 only (Mono)' if val == '1' else '2 = ARM64 only (IL2CPP)'
           p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
           lines = s.splitlines(keepends=True)
@@ -238,13 +260,13 @@ jobs:
           for i, l in enumerate(lines):
               if l.strip().startswith('AndroidTargetArchitectures:'):
                   indent = l[:len(l) - len(l.lstrip())]
-                  lines[i] = indent + 'AndroidTargetArchitectures: 3\n'
+                  lines[i] = indent + 'AndroidTargetArchitectures: ' + val + '\n'
                   hit = True
                   break
           if not hit:
               for i, l in enumerate(lines):
                   if l.strip() == 'PlayerSettings:':
-                      lines.insert(i + 1, '  AndroidTargetArchitectures: 3\n')
+                      lines.insert(i + 1, '  AndroidTargetArchitectures: ' + val + '\n')
                       hit = True
                       break
           if not hit:
@@ -253,7 +275,7 @@ jobs:
           for i, l in enumerate(lines):
               if 'AndroidTargetArchitectures' in l:
                   print('AFTER line %d: %s' % (i + 1, l.rstrip()))
-          print('TARGET ARCH SET: 3 = ARMv7 + ARM64')
+          print('TARGET ARCH SET: ' + label)
           EOF
 
       - name: Restore Unity Library cache
@@ -261,13 +283,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1
+          key: unity-library-${{ env.EXPORT_RUN_ID }}-v1
           restore-keys: |
-            unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1-
+            unity-library-
 
       - name: Build Android APK
         run: |
           game-ci --version || true
+          rm -rf build work/proj/ExportedProject/Temp 2>/dev/null || true
           set +e
           ( game-ci build work/proj/ExportedProject \
               --target-platform Android \
@@ -279,8 +302,10 @@ jobs:
             sleep 60
             if kill -0 $BG 2>/dev/null; then
               echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log 2>/dev/null) ==="
-              ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -6 | cut -c1-150 || true
-              free -m | sed -n '2p' || true
+              ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -5 | cut -c1-150 || true
+              echo "-top-mem-"
+              ps -eo rss,comm,args --sort=-rss 2>/dev/null | head -4 | cut -c1-120 || true
+              free -m | sed -n '2,3p' || true
               df -h / | tail -1 || true
             fi
           done
@@ -297,10 +322,12 @@ jobs:
           echo "===== build outputs ====="
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
-          echo "===== last 80 lines of build.log ====="
-          tail -n 80 build.log 2>/dev/null || true
+          echo "===== last 120 lines of build.log ====="
+          tail -n 120 build.log 2>/dev/null || true
           echo "===== key error lines ====="
           grep -niE "aborting batchmode|error building player|buildfailedexception|build completed with a result|no space left|out of memory|fatal error|exception:|error:" build.log 2>/dev/null | tail -60 || true
+          echo "===== dmesg oom check ====="
+          sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
           exit $RC
 
       - name: Save Unity Library cache
@@ -309,7 +336,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.FORCE_MONO }}-${{ env.EXPORT_RUN_ID }}-v1
+          key: unity-library-${{ env.EXPORT_RUN_ID }}-v1
 
       - name: Upload APK
         if: always()
