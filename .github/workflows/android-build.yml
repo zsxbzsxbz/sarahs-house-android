@@ -282,6 +282,119 @@ jobs:
           print('TARGET ARCH SET: ' + label)
           EOF
 
+      - name: Scan and fix DLL module kind (CIL Linker guard)
+        run: |
+          python3 - <<'PYEOF'
+          import os, struct
+
+          root = '/mnt/work/proj/ExportedProject'
+          def U16(b, o): return struct.unpack_from('<H', b, o)[0]
+          def U32(b, o): return struct.unpack_from('<I', b, o)[0]
+          def U64(b, o): return struct.unpack_from('<Q', b, o)[0]
+
+          def rva2off(secs, rva):
+              for va, vs, rs, rp in secs:
+                  if va <= rva < va + max(vs, rs):
+                      d = rva - va
+                      if d < rs:
+                          return rp + d
+              return None
+
+          def analyze(path):
+              b = open(path, 'rb').read()
+              if len(b) < 0x40 or b[:2] != b'MZ':
+                  return dict(kind='NOT_PE')
+              pe = U32(b, 0x3c)
+              if b[pe:pe+4] != b'PE\0\0':
+                  return dict(kind='NOT_PE')
+              nsec = U16(b, pe + 6); optsz = U16(b, pe + 20); chars = U16(b, pe + 22)
+              opt = pe + 24; magic = U16(b, opt); subs = U16(b, opt + 68)
+              dd = opt + (96 if magic == 0x10b else 112)
+              cor_rva = cor_size = 0
+              if dd + 120 <= opt + optsz and dd + 120 <= len(b):
+                  cor_rva, cor_size = struct.unpack_from('<II', b, dd + 112)
+              secs = []
+              st = pe + 24 + optsz
+              for i in range(nsec):
+                  s = st + i * 40
+                  if s + 40 > len(b):
+                      break
+                  vs, va, rs, rp = struct.unpack_from('<IIII', b, s + 8)
+                  secs.append((va, vs, rs, rp))
+              managed = cor_rva != 0 and cor_size != 0
+              if chars & 0x2000:
+                  kind = 'Dll'
+              elif subs == 3:
+                  kind = 'Console'
+              elif subs == 2:
+                  kind = 'Windows'
+              else:
+                  kind = 'Other(sub=%d)' % subs
+              has_asm = None
+              if managed:
+                  try:
+                      co = rva2off(secs, cor_rva)
+                      md_off = rva2off(secs, U32(b, co + 8))
+                      vlen = U32(b, md_off + 12)
+                      p = md_off + 16 + vlen
+                      nstreams = U16(b, p + 2)
+                      p += 4
+                      streams = {}
+                      for _ in range(nstreams):
+                          off = U32(b, p); size = U32(b, p + 4); p += 8
+                          e = b.index(b'\0', p)
+                          name = b[p:e].decode('ascii', 'replace')
+                          p = e + 1
+                          p = (p + 3) & ~3
+                          streams[name] = off
+                      key = '#~' if '#~' in streams else '#-'
+                      t = md_off + streams[key]
+                      valid = U64(b, t + 8)
+                      p2 = t + 24
+                      cnt = 0
+                      for i in range(64):
+                          if (valid >> i) & 1:
+                              c = U32(b, p2); p2 += 4
+                              if i == 0x20:
+                                  cnt = c
+                      has_asm = cnt > 0
+                  except Exception:
+                      has_asm = None
+              return dict(kind=kind, managed=managed, has_asm=has_asm, chars=hex(chars), size=len(b))
+
+          count = 0
+          bad = []
+          patched = []
+          for base, dirs, files in os.walk(root):
+              for f in files:
+                  if not f.lower().endswith('.dll'):
+                      continue
+                  p = os.path.join(base, f)
+                  count += 1
+                  try:
+                      info = analyze(p)
+                  except Exception as ex:
+                      print('ERR analyzing', p, ex)
+                      continue
+                  if info['kind'] != 'Dll' or info.get('has_asm') is False:
+                      bad.append((p, info))
+                      if info['kind'] != 'Dll' and info.get('managed') and info.get('has_asm'):
+                          bb = bytearray(open(p, 'rb').read())
+                          pe = U32(bb, 0x3c)
+                          co = pe + 22
+                          c = U16(bb, co)
+                          struct.pack_into('<H', bb, co, c | 0x2000)
+                          open(p, 'wb').write(bb)
+                          patched.append(p)
+          print('dll scanned:', count)
+          print('suspicious dlls:', len(bad))
+          for p, info in bad:
+              print('  SUSPECT', os.path.relpath(p, root), info)
+          print('patched (exe-kind -> Dll flag):', len(patched))
+          for p in patched:
+              print('  PATCHED', os.path.relpath(p, root))
+          PYEOF
+
       - name: Restore Unity Library cache (IL2CPP ARM64)
         id: cache
         uses: actions/cache/restore@v4
@@ -339,6 +452,24 @@ jobs:
           tail -n 120 build.log 2>/dev/null || true
           echo "===== key error lines ====="
           grep -niE "aborting batchmode|error building player|buildfailedexception|build completed with a result|no space left|out of memory|fatal error|exception:|error:" build.log 2>/dev/null | tail -60 || true
+          echo "===== CIL linker context ====="
+          grep -n -A30 "Fatal error in Unity CIL Linker" build.log 2>/dev/null | head -70 || true
+          echo "===== staging managed dll kinds ====="
+          python3 - <<'PYEOF'
+          import glob, os, struct
+          d = '/mnt/work/proj/ExportedProject/Temp/StagingArea/Data/Managed'
+          fl = sorted(glob.glob(os.path.join(d, '*.dll')))
+          print('managed dll count:', len(fl))
+          for f in fl:
+              try:
+                  b = open(f, 'rb').read(4096)
+                  pe = struct.unpack_from('<I', b, 0x3c)[0]
+                  chars = struct.unpack_from('<H', b, pe + 22)[0]
+                  if not (chars & 0x2000):
+                      print('NON-DLL-KIND:', os.path.basename(f), hex(chars))
+              except Exception as ex:
+                  print('ERR', f, ex)
+          PYEOF
           echo "===== dmesg oom check ====="
           sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
           echo "===== apk guard ====="
