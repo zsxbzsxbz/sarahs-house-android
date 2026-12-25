@@ -292,11 +292,12 @@ jobs:
           cd /mnt/work
           rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
           set +e
+          echo "CMD: game-ci build proj/ExportedProject --target-platform Android --build-name SarahsHouse --builds-path build --versioning-strategy None --allow-dirty-build"
           ( game-ci build proj/ExportedProject \
               --target-platform Android \
               --build-name SarahsHouse \
               --builds-path build \
-              --versioning-strategy Custom --version 1.0.0 \
+              --versioning-strategy None \
               --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
           BG=$!
           while kill -0 $BG 2>/dev/null; do
@@ -331,6 +332,13 @@ jobs:
           grep -niE "aborting batchmode|error building player|buildfailedexception|build completed with a result|no space left|out of memory|fatal error|exception:|error:" build.log 2>/dev/null | tail -60 || true
           echo "===== dmesg oom check ====="
           sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
+          echo "===== apk guard ====="
+          APK_COUNT=$(find /mnt/work -maxdepth 6 \( -name '*.apk' -o -name '*.aab' \) 2>/dev/null | wc -l)
+          echo "APK_COUNT=$APK_COUNT"
+          if [ "$RC" = "0" ] && [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: game-ci exited 0 but produced no APK"
+            exit 1
+          fi
           exit $RC
 
       - name: Save Unity Library cache (IL2CPP ARM64)
