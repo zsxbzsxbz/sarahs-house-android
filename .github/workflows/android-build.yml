@@ -89,7 +89,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p work && cd work
+          sudo mkdir -p /mnt/work && sudo chown "$USER":"$USER" /mnt/work
+          cd /mnt/work
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
           echo "RUN_ID=$RUN_ID"
           echo "EXPORT_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
@@ -99,7 +100,7 @@ jobs:
           rm -rf dl
           du -sh proj/ExportedProject
           cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
-          df -h /
+          df -h / /mnt 2>/dev/null || df -h
 
       - name: Install GameCI CLI
         run: |
@@ -136,7 +137,7 @@ jobs:
         run: |
           python3 - <<'EOF'
           import os
-          p = 'work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/AuntsHouse/Rendering/ClothingOverlapTestFeature.cs'
+          p = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/AuntsHouse/Rendering/ClothingOverlapTestFeature.cs'
           if not os.path.exists(p):
               print('PATCH: file not found:', p)
               raise SystemExit(0)
@@ -181,7 +182,7 @@ jobs:
           import os
           val = '0' if os.environ.get('FORCE_MONO') == '1' else '1'
           label = 'Mono (ARMv7 only)' if val == '0' else 'IL2CPP (ARM64)'
-          p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
 
           def show(tag):
@@ -249,7 +250,7 @@ jobs:
           import os
           val = '1' if os.environ.get('FORCE_MONO') == '1' else '2'
           label = '1 = ARMv7 only (Mono)' if val == '1' else '2 = ARM64 only (IL2CPP)'
-          p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
           lines = s.splitlines(keepends=True)
           print('BEFORE:')
@@ -278,24 +279,24 @@ jobs:
           print('TARGET ARCH SET: ' + label)
           EOF
 
-      - name: Restore Unity Library cache
+      - name: Restore Unity Library cache (IL2CPP ARM64)
         id: cache
         uses: actions/cache/restore@v4
         with:
-          path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.EXPORT_RUN_ID }}-v1
-          restore-keys: |
-            unity-library-
+          path: /mnt/work/proj/ExportedProject/Library
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
 
       - name: Build Android APK
         run: |
           game-ci --version || true
-          rm -rf build work/proj/ExportedProject/Temp 2>/dev/null || true
+          cd /mnt/work
+          rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
           set +e
-          ( game-ci build work/proj/ExportedProject \
+          ( game-ci build proj/ExportedProject \
               --target-platform Android \
               --build-name SarahsHouse \
               --builds-path build \
+              --versioning-strategy Custom --version 1.0.0 \
               --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
           BG=$!
           while kill -0 $BG 2>/dev/null; do
@@ -306,7 +307,8 @@ jobs:
               echo "-top-mem-"
               ps -eo rss,comm,args --sort=-rss 2>/dev/null | head -4 | cut -c1-120 || true
               free -m | sed -n '2,3p' || true
-              df -h / | tail -1 || true
+              df -h / 2>/dev/null | tail -1 || true
+              df -h /mnt 2>/dev/null | tail -1 || true
             fi
           done
           wait $BG
@@ -322,6 +324,7 @@ jobs:
           echo "===== build outputs ====="
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
+          find /mnt/work -maxdepth 6 \( -name '*.apk' -o -name '*.aab' \) -ls 2>/dev/null || true
           echo "===== last 120 lines of build.log ====="
           tail -n 120 build.log 2>/dev/null || true
           echo "===== key error lines ====="
@@ -330,13 +333,13 @@ jobs:
           sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
           exit $RC
 
-      - name: Save Unity Library cache
+      - name: Save Unity Library cache (IL2CPP ARM64)
         if: always() && steps.cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: work/proj/ExportedProject/Library
-          key: unity-library-${{ env.EXPORT_RUN_ID }}-v1
+          path: /mnt/work/proj/ExportedProject/Library
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
 
       - name: Upload APK
         if: always()
@@ -344,8 +347,8 @@ jobs:
         with:
           name: android-apk
           path: |
-            build/Android
-            work/proj/ExportedProject/build/Android
-            build.log
+            /mnt/work/build/Android
+            /mnt/work/proj/ExportedProject/build/Android
+            /mnt/work/build.log
           if-no-files-found: warn
           retention-days: 7
