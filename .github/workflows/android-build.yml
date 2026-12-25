@@ -55,10 +55,32 @@ jobs:
           echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
           ls -la "$HOME/.game-ci/bin"
 
-      - name: Build Android APK
+      - name: Check Unity secrets
         env:
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          RAW_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          RAW_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          e = os.environ.get('RAW_EMAIL', '')
+          p = os.environ.get('RAW_PASSWORD', '')
+          def report(name, v):
+              print(name, '| length =', len(v), '| edge_space =', v != v.strip(), '| has_newline =', ('\n' in v) or ('\r' in v), '| non_ascii =', any(ord(c) > 126 for c in v))
+          report('UNITY_EMAIL', e)
+          report('UNITY_PASSWORD', p)
+          e2 = e.strip()
+          p2 = ''.join(p.split())
+          print('email_is_expected =', e2 == '15864655377@163.com')
+          print('password_after_clean_length =', len(p2))
+          print('password_is_ascii_letters_digits =', p2.isascii() and p2.isalnum())
+          if not e2 or not p2:
+              raise SystemExit('ERROR: UNITY_EMAIL or UNITY_PASSWORD secret is empty')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write('UNITY_EMAIL=' + e2 + '\n')
+              f.write('UNITY_PASSWORD=' + p2 + '\n')
+          EOF
+
+      - name: Build Android APK
         run: |
           game-ci --version || true
           game-ci build work/proj/ExportedProject \
