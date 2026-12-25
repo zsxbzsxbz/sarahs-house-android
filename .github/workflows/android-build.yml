@@ -8,8 +8,7 @@ permissions:
   contents: read
 
 env:
-  # 加速开关：1 = 强制 Mono 脚本后端（跳过 IL2CPP，能省 15~40 分钟，适合先验证能出 APK）
-  #           0 = 用工程原设置（IL2CPP，以后要出正式包再改回 0）
+  # 1 = Mono backend (fast, skip IL2CPP) | 0 = project default (IL2CPP)
   FORCE_MONO: "1"
 
 jobs:
@@ -33,7 +32,7 @@ jobs:
           if [ "$(swapon --show --noheadings | wc -l)" = "0" ]; then
             sudo fallocate -l 8G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=8192
             sudo chmod 600 /swapfile2
-sudo mkswap /swapfile2
+            sudo mkswap /swapfile2
             sudo swapon /swapfile2
           fi
           free -h
@@ -60,7 +59,7 @@ sudo mkswap /swapfile2
       - name: Install GameCI CLI
         run: |
           curl -fsSL https://raw.githubusercontent.com/game-ci/cli/main/install.sh | sh
-echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
           ls -la "$HOME/.game-ci/bin"
 
       - name: Check Unity secrets
@@ -83,7 +82,7 @@ echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
           print('password_is_ascii_letters_digits =', p2.isascii() and p2.isalnum())
           if not e2 or not p2:
               raise SystemExit('ERROR: UNITY_EMAIL or UNITY_PASSWORD secret is empty')
-with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write('UNITY_EMAIL=' + e2 + '\n')
               f.write('UNITY_PASSWORD=' + p2 + '\n')
           EOF
@@ -108,7 +107,7 @@ with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
                   break
           if idx is None:
               print('PATCH: no OnCameraPreCull found, skip')
-else:
+          else:
               start = idx
               j = idx - 1
               while j >= 0 and lines[j].strip().startswith('['):
@@ -133,7 +132,7 @@ else:
         if: env.FORCE_MONO == '1'
         run: |
           python3 - <<'EOF'
-p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
 
           def show(tag):
@@ -160,7 +159,7 @@ p = 'work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           header = lines[idx]
           base_indent = header[:len(header) - len(header.lstrip())]
           child_indent = base_indent + '  '
-if '{}' in header:
+          if '{}' in header:
               header = header.replace('{}', '').rstrip() + '\n'
 
           j = idx + 1
@@ -191,7 +190,7 @@ if '{}' in header:
           open(p, 'w', encoding='utf-8').write(s)
           show('AFTER')
           print('MONO FORCED: Android scripting backend = 0 (Mono)')
-EOF
+          EOF
 
       - name: Restore Unity Library cache
         id: cache
@@ -217,7 +216,7 @@ EOF
             if kill -0 $BG 2>/dev/null; then
               echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log 2>/dev/null) ==="
               ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -6 | cut -c1-150 || true
-free -m | sed -n '2p' || true
+              free -m | sed -n '2p' || true
               df -h / | tail -1 || true
             fi
           done
