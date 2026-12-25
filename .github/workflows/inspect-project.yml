@@ -1,0 +1,63 @@
+name: Inspect exported project
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /var/lib/docker /var/lib/containerd
+          sudo apt-get clean
+          df -h /
+
+      - name: Download and unzip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work && cd work
+          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
+          echo "RUN_ID=$RUN_ID"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
+          mkdir -p proj
+          unzip -q dl/UnityProject.zip -d proj
+          df -h /
+
+      - name: Directory tree (depth 3)
+        run: |
+          cd work/proj
+          echo "===== top ====="; ls -la
+          echo "===== dirs depth<=3 ====="
+          find . -maxdepth 3 -type d | sort | head -250
+          echo "===== ExportedProject ====="; ls -la ExportedProject
+          echo "===== Assets ====="; ls -la ExportedProject/Assets
+          echo "===== ProjectSettings ====="; ls -la ExportedProject/ProjectSettings
+          echo "===== Packages ====="; ls -la ExportedProject/Packages
+          echo "===== AuxiliaryFiles ====="; ls -la AuxiliaryFiles
+
+      - name: Sizes, versions, counts
+        run: |
+          cd work/proj
+          du -sh ExportedProject/Assets/* 2>/dev/null | sort -h | tail -40
+          echo "===== ProjectVersion ====="; cat ExportedProject/ProjectSettings/ProjectVersion.txt || true
+          echo "===== manifest.json ====="; head -120 ExportedProject/Packages/manifest.json || true
+          echo "===== cs count ====="; find ExportedProject -name "*.cs" | wc -l
+          echo "===== scenes ====="; find ExportedProject -name "*.unity" | head -40
+          echo "===== cs dirs ====="; find ExportedProject -name "*.cs" -printf '%h\n' | sort | uniq -c | sort -rn | head -30
+          echo "===== dlls ====="; find ExportedProject -name "*.dll" | head -40
+
+      - name: Sample scripts and settings
+        run: |
+          cd work/proj
+          echo "===== sample cs ====="
+          S=$(find ExportedProject/Assets -name "*.cs" | head -1); echo "$S"; head -80 "$S" || true
+          echo "===== cs files (first 60) ====="
+          find ExportedProject/Assets -name "*.cs" | head -60
