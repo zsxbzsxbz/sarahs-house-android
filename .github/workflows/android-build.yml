@@ -64,7 +64,8 @@ jobs:
           game-ci build work/proj/ExportedProject \
             --target-platform Android \
             --build-name SarahsHouse \
-            --builds-path build
+            --builds-path build \
+            --allow-dirty-build
           echo "===== build outputs ====="
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
