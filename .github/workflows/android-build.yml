@@ -83,14 +83,24 @@ jobs:
       - name: Build Android APK
         run: |
           game-ci --version || true
+          set +e
           game-ci build work/proj/ExportedProject \
             --target-platform Android \
             --build-name SarahsHouse \
             --builds-path build \
-            --allow-dirty-build
+            --allow-dirty-build 2>&1 | tee build.log
+          RC=${PIPESTATUS[0]}
+          echo "===== build exit code: $RC ====="
+          echo "===== total compiler error lines ====="
+          grep -cE "error CS[0-9]+" build.log || true
+          echo "===== error code summary ====="
+          grep -oE "error CS[0-9]+" build.log | sort | uniq -c | sort -rn | head -20 || true
+          echo "===== first 40 compiler errors ====="
+          grep -E "error CS[0-9]+" build.log | head -40 || true
           echo "===== build outputs ====="
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
+          exit $RC
 
       - name: Upload APK
         if: always()
