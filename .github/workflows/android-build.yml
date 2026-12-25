@@ -395,6 +395,438 @@ jobs:
               print('  PATCHED', os.path.relpath(p, root))
           PYEOF
 
+      - name: Scan and fix corrupt CustomAttribute signatures (CIL Linker guard 2)
+        run: |
+          python3 -m pip install --quiet --break-system-packages dnfile 2>/dev/null || python3 -m pip install --quiet dnfile 2>/dev/null || true
+          python3 - <<'PYEOF'
+          #!/usr/bin/env python3
+          """Cecil-compatible CustomAttribute blob validator (dnfile based)."""
+          import os
+          import struct
+          import sys
+          import dnfile
+
+
+          class ParseError(Exception):
+              pass
+
+
+          class BlobFail(ParseError):
+              def __init__(self, msg, named_off=None):
+                  super().__init__(msg)
+                  self.named_off = named_off
+
+
+          def cmp_uint(data, pos):
+              if pos >= len(data):
+                  raise ParseError('eof')
+              b0 = data[pos]
+              if b0 & 0x80 == 0:
+                  return b0, pos + 1
+              if b0 & 0xC0 == 0x80:
+                  if pos + 1 >= len(data):
+                      raise ParseError('eof')
+                  return ((b0 & 0x3F) << 8) | data[pos + 1], pos + 2
+              if b0 & 0xE0 == 0xC0:
+                  if pos + 3 >= len(data):
+                      raise ParseError('eof')
+                  return ((b0 & 0x1F) << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3], pos + 4
+              raise ParseError('bad compressed uint')
+
+
+          def ser_string(data, pos):
+              if pos >= len(data):
+                  raise ParseError('eof ser')
+              if data[pos] == 0xFF:
+                  return None, pos + 1
+              n, pos = cmp_uint(data, pos)
+              if pos + n > len(data):
+                  raise ParseError('eof ser bytes')
+              return data[pos:pos + n], pos + n
+
+
+          PRIM_SIZE = {1: 0, 2: 1, 3: 2, 4: 1, 5: 1, 6: 2, 7: 2, 8: 4, 9: 4, 10: 8, 11: 8, 12: 4, 13: 8}
+          PRIM_NAMES = {2: 'Boolean', 3: 'Char', 4: 'I1', 5: 'U1', 6: 'I2', 7: 'U2', 8: 'I4', 9: 'U4',
+                        10: 'I8', 11: 'U8', 12: 'R4', 13: 'R8', 14: 'String'}
+
+
+          class Ctx:
+              def __init__(self, path):
+                  self.pe = dnfile.dnPE(path)
+                  self.md = self.pe.net.mdtables
+                  self.enum_cache = {}
+
+              def table_name(self, coded):
+                  return type(coded.table).__name__
+
+              def resolve_typedef_enum(self, rid):
+                  """rid: 1-based TypeDef row index -> underlying byte size or None"""
+                  if rid in self.enum_cache:
+                      return self.enum_cache[rid]
+                  res = None
+                  try:
+                      row = self.md.TypeDef.rows[rid - 1]
+                      ext = row.Extends
+                      if ext is not None:
+                          tn = self.table_name(ext)
+                          if tn == 'TypeRef':
+                              tr = ext.row
+                              if tr.TypeNamespace == 'System' and tr.TypeName == 'Enum':
+                                  res = self.enum_underlying(rid)
+                          elif tn == 'TypeDef':
+                              # walk up a bit
+                              if self.is_enum_typedef(ext.row_index if hasattr(ext, 'row_index') else None):
+                                  res = self.enum_underlying(rid)
+                  except Exception:
+                      res = None
+                  self.enum_cache[rid] = res
+                  return res
+
+              def is_enum_typedef(self, rid, depth=0):
+                  if not rid or depth > 8:
+                      return False
+                  row = self.md.TypeDef.rows[rid - 1]
+                  ext = row.Extends
+                  if ext is None:
+                      return False
+                  tn = self.table_name(ext)
+                  if tn == 'TypeRef':
+                      tr = ext.row
+                      return tr.TypeNamespace == 'System' and tr.TypeName == 'Enum'
+                  if tn == 'TypeDef':
+                      return self.is_enum_typedef(ext.row_index, depth + 1)
+                  return False
+
+              def enum_underlying(self, typedef_rid):
+                  row = self.md.TypeDef.rows[typedef_rid - 1]
+                  fl = row.FieldList
+                  if isinstance(fl, list):
+                      idxs = [getattr(x, 'row_index', None) or x.row_index for x in fl]
+                  else:
+                      idxs = [getattr(fl, 'row_index', fl)]
+                  for i in idxs:
+                      if i is None:
+                          continue
+                      f = self.md.Field.rows[i - 1]
+                      if str(f.Name) == 'value__':
+                          sig = bytes(f.Signature.value)
+                          # FIELD sig: 0x06 then type
+                          if len(sig) >= 2 and sig[0] == 0x06:
+                              return PRIM_SIZE.get(sig[1], 4)
+                          return 4
+                  return 4
+
+              def typedeforref(self, token):
+                  tag = token & 3
+                  rid = token >> 2
+                  if rid == 0:
+                      return ('none',)
+                  if tag == 0:
+                      row = self.md.TypeDef.rows[rid - 1]
+                      sz = self.resolve_typedef_enum(rid)
+                      if sz is not None:
+                          return ('enum', sz)
+                      return ('valuetype', rid, str(row.TypeNamespace), str(row.TypeName))
+                  if tag == 1:
+                      row = self.md.TypeRef.rows[rid - 1]
+                      ns, nm = str(row.TypeNamespace), str(row.TypeName)
+                      if ns == 'System' and nm == 'Type':
+                          return ('type',)
+                      return ('classref', ns, nm)
+                  if tag == 2:
+                      ts = self.md.TypeSpec.rows[rid - 1]
+                      sig = bytes(ts.Signature.value)
+                      p, t = parse_type(sig, 0, self, {})
+                      return t
+                  raise ParseError('bad typedeforref tag')
+
+              def resolve_typename(self, name):
+                  """TypeParser-like: resolve a type name string to see if it is an enum"""
+                  name = name.strip()
+                  if name.endswith('[]'):
+                      return ('szarray', ('classref', '', name))
+                  import re
+                  m = re.match(r'^\[?([\w\.\+`]+?)(?:,|=|$)', name)
+                  base = m.group(1) if m else name
+                  base = base.split(',')[0].strip()
+                  # strip assembly part
+                  for nm in (base, base.split(',')[0]):
+                      for r in self.md.TypeRef.rows:
+                          if str(r.TypeName) == nm.split('.')[-1] and (str(r.TypeNamespace) + '.' + str(r.TypeName)) == nm.replace('+', '.'):
+                              ns = str(r.TypeNamespace)
+                              if ns == 'System' and nm.split('.')[-1] == 'Type':
+                                  return ('type',)
+                              return ('classref', ns, nm)
+                  return ('classref', '', base)
+
+
+          def parse_type(sig, pos, ctx, gen):
+              if pos >= len(sig):
+                  raise ParseError('eof type')
+              et = sig[pos]
+              pos += 1
+              if et in PRIM_SIZE or et == 14:
+                  return pos, ('prim', et)
+              if et == 0x1C:  # Object
+                  return pos, ('object',)
+              if et == 0x0F:  # Ptr
+                  return parse_type(sig, pos, ctx, gen)
+              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? careful: 0x1E is MVar, 0x45 pinned
+                  if et == 0x1E:  # MVar
+                      _, pos = cmp_uint(sig, pos)
+                      return pos, ('var',)
+                  return parse_type(sig, pos, ctx, gen)
+              if et == 0x13:  # Var
+                  _, pos = cmp_uint(sig, pos)
+                  return pos, ('var',)
+              if et == 0x1D:  # SZARRAY
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  return pos, ('szarray', t)
+              if et == 0x14:  # ARRAY
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  rank, pos = cmp_uint(sig, pos)
+                  ns, pos = cmp_uint(sig, pos)
+                  for _ in range(ns):
+                      _, pos = cmp_uint(sig, pos)
+                  nl, pos = cmp_uint(sig, pos)
+                  for _ in range(nl):
+                      _, pos = cmp_uint(sig, pos)
+                  return pos, ('array', t)
+              if et in (0x11, 0x12):  # VALUETYPE / CLASS
+                  tok, pos = cmp_uint(sig, pos)
+                  return pos, ctx.typedeforref(tok)
+              if et == 0x15:  # GENERICINST
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  n, pos = cmp_uint(sig, pos)
+                  for _ in range(n):
+                      pos, _ = parse_type(sig, pos, ctx, gen)
+                  return pos, t
+              if et in (0x1F, 0x20):  # CMOD_REQD/OPT
+                  tok, pos = cmp_uint(sig, pos)
+                  return parse_type(sig, pos, ctx, gen)
+              if et == 0x1B:  # FNPTR
+                  pos, _ = parse_method_sig(sig, pos, ctx)
+                  return pos, ('fnptr',)
+              if et == 0x16:  # TypedByRef
+                  return pos, ('typedbyref',)
+              if et == 0x18 or et == 0x19:  # I / U
+                  return pos, ('prim', 8 if et == 0x18 else 9)
+              if et == 0x41:  # SENTINEL
+                  return pos, ('sentinel',)
+              raise ParseError('unknown type elem 0x%02x' % et)
+
+
+          def parse_method_sig(sig, pos, ctx):
+              """returns pos, [param types]"""
+              cc = sig[pos]
+              pos += 1
+              if cc & 0x10:
+                  _, pos = cmp_uint(sig, pos)
+              n, pos = cmp_uint(sig, pos)
+              pos, _ = parse_type(sig, pos, ctx, {})
+              types = []
+              for _ in range(n):
+                  pos, t = parse_type(sig, pos, ctx, {})
+                  types.append(t)
+              return pos, types
+
+
+          def read_value(data, pos, t, ctx):
+              """Cecil ReadCustomAttributeElement; returns new pos"""
+              k = t[0]
+              if k == 'prim':
+                  et = t[1]
+                  if et == 14:  # string
+                      _, pos = ser_string(data, pos)
+                      return pos
+                  sz = PRIM_SIZE.get(et)
+                  if sz is None:
+                      raise ParseError('prim unknown %d' % et)
+                  if pos + sz > len(data):
+                      raise ParseError('eof prim')
+                  return pos + sz
+              if k == 'object':
+                  # tagged object: read FieldOrPropType first
+                  pos, tt = read_fieldorproptype(data, pos, ctx)
+                  return read_value(data, pos, tt, ctx)
+              if k == 'szarray' or k == 'array':
+                  if pos + 4 > len(data):
+                      raise ParseError('eof arr len')
+                  n = struct.unpack_from('<I', data, pos)[0]
+                  pos += 4
+                  if n == 0xFFFFFFFF:
+                      return pos
+                  elem = t[1]
+                  if n > 100000:
+                      raise ParseError('arr too big')
+                  for _ in range(n):
+                      pos = read_value(data, pos, elem, ctx)
+                  return pos
+              if k == 'enum':
+                  sz = t[1]
+                  if pos + sz > len(data):
+                      raise ParseError('eof enum')
+                  return pos + sz
+              if k == 'enum_named':
+                  return pos + 4
+              if k == 'type':
+                  _, pos = ser_string(data, pos)
+                  return pos
+              if k == 'classref':
+                  ns, nm = t[1], t[2]
+                  if ns == 'System' and nm == 'Type':
+                      _, pos = ser_string(data, pos)
+                      return pos
+                  # maybe enum by name: look up TypeRef table by name
+                  for r in ctx.md.TypeRef.rows:
+                      if str(r.TypeName) == nm.split('.')[-1]:
+                          # cannot easily know enum-ness; assume enum 4 bytes
+                          return pos + 4
+                  return pos + 4
+              if k == 'valuetype':
+                  raise ParseError('valuetype value unsupported %s.%s' % (t[2], t[3]))
+              if k == 'var':
+                  return pos + 4
+              raise ParseError('unsupported value kind %r' % (t,))
+
+
+          def read_fieldorproptype(data, pos, ctx):
+              if pos >= len(data):
+                  raise ParseError('eof fieldorproptype')
+              et = data[pos]
+              pos += 1
+              if et == 0x51:  # Boxed
+                  return pos, ('object',)
+              if et == 0x1D:  # SZARRAY
+                  pos, t = read_fieldorproptype(data, pos, ctx)
+                  return pos, ('szarray', t)
+              if et == 0x55:  # Enum -> type name string
+                  s, pos = ser_string(data, pos)
+                  nm = (s or b'').decode('utf-8', 'replace')
+                  return pos, ('enum_named', nm)
+              if et == 0x50:  # Type
+                  return pos, ('type',)
+              if et in PRIM_SIZE or et == 14:
+                  return pos, ('prim', et)
+              raise ParseError('FieldOrPropType bad 0x%02x(%d)' % (et, et))
+
+
+          def validate_blob(data, ctor_types, ctx):
+              """returns named_off (offset of NumNamed field) or None"""
+              pos = 0
+              if len(data) < 2:
+                  return None
+              if data[0] != 1 or data[1] != 0:
+                  raise BlobFail('bad prolog %02x%02x' % (data[0], data[1]), None)
+              pos = 2
+              try:
+                  for t in ctor_types:
+                      pos = read_value(data, pos, t, ctx)
+              except Exception as ex:
+                  raise BlobFail('fixed-args: %s' % ex, None)
+              if pos >= len(data):
+                  return None
+              if pos + 2 > len(data):
+                  raise BlobFail('eof named count', None)
+              named = data[pos] | (data[pos + 1] << 8)
+              named_off = pos
+              pos += 2
+              if named == 0:
+                  return named_off
+              try:
+                  for i in range(named):
+                      if pos >= len(data):
+                          return named_off
+                      kind = data[pos]
+                      pos += 1
+                      pos, t = read_fieldorproptype(data, pos, ctx)
+                      name, pos = ser_string(data, pos)
+                      pos = read_value(data, pos, t, ctx)
+                      if kind not in (0x53, 0x54):
+                          raise ParseError('named kind 0x%02x' % kind)
+              except BlobFail:
+                  raise
+              except Exception as ex:
+                  raise BlobFail('named-args: %s' % ex, named_off)
+              return named_off
+
+
+          def scan_dll(path, patch=False):
+              """returns (total_ca, fails, fixed)"""
+              ctx = Ctx(path)
+              md = ctx.md
+              ca = md.CustomAttribute
+              fails = []
+              fixed = []
+              raw = None
+              for i, r in enumerate(ca.rows):
+                  v = r.Value
+                  if v is None:
+                      continue
+                  data = bytes(v.value)
+                  if len(data) < 2:
+                      continue
+                  ct = r.Type
+                  row = ct.row
+                  try:
+                      sig = bytes(row.Signature.value)
+                      _, ptypes = parse_method_sig(sig, 0, ctx)
+                  except Exception as ex:
+                      fails.append(dict(rid=i + 1, err='sigfail: %s' % ex, named_off=None))
+                      continue
+                  try:
+                      validate_blob(data, ptypes, ctx)
+                  except BlobFail as ex:
+                      par = r.Parent
+                      rec = dict(rid=i + 1, err=str(ex), named_off=ex.named_off,
+                                 parent='%s#%s' % (ctx.table_name(par), getattr(par, 'row_index', None)),
+                                 blob_len=len(data), blob_head=data[:24].hex())
+                      fails.append(rec)
+                      if patch and ex.named_off is not None and ex.named_off + 2 <= len(data):
+                          if raw is None:
+                              raw = bytearray(open(path, 'rb').read())
+                          off0 = ctx.pe.get_offset_from_rva(v.rva)
+                          rs = max(getattr(v, 'raw_size', len(data) + 1), len(data) + 1)
+                          seg = bytes(raw[off0:off0 + rs])
+                          k = seg.find(data)
+                          if k < 0:
+                              rec['err'] += ' (offset-mismatch!)'
+                              continue
+                          off = off0 + k
+                          struct.pack_into('<H', raw, off + ex.named_off, 0)
+                          fixed.append(rec)
+              if raw is not None:
+                  open(path, 'wb').write(raw)
+              return len(ca.rows), fails, fixed
+
+
+          if __name__ == '__main__':
+              root = sys.argv[1] if len(sys.argv) > 1 else '/mnt/work/proj/ExportedProject'
+              patch = '--nopatch' not in sys.argv
+              files = []
+              for base, dirs, fs in os.walk(root):
+                  for f in fs:
+                      if f.lower().endswith('.dll'):
+                          files.append(os.path.join(base, f))
+              files.sort()
+              print('ca-scan root:', root, 'dll files:', len(files), 'patch:', patch)
+              nfail = 0
+              nfix = 0
+              for p in files:
+                  try:
+                      total, fails, fixed = scan_dll(p, patch=patch)
+                  except Exception as ex:
+                      print('  LOAD-ERR', os.path.relpath(p, root), repr(ex)[:200])
+                      continue
+                  if fails:
+                      nfail += len(fails)
+                      nfix += len(fixed)
+                      print('  DLL', os.path.relpath(p, root), 'CA rows', total, 'FAILS', len(fails), 'FIXED', len(fixed))
+                      for rec in fails[:20]:
+                          print('    FAIL', rec)
+              print('ca-scan done: failed blobs', nfail, 'patched', nfix)
+          PYEOF
+
       - name: Restore Unity Library cache (IL2CPP ARM64)
         id: cache
         uses: actions/cache/restore@v4
