@@ -125,21 +125,24 @@ jobs:
         run: |
           game-ci --version || true
           set +e
-          ( while true; do
-              sleep 60
-              echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log) ==="
+          ( game-ci build work/proj/ExportedProject \
+              --target-platform Android \
+              --build-name SarahsHouse \
+              --builds-path build \
+              --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
+          BG=$!
+          while kill -0 $BG 2>/dev/null; do
+            sleep 60
+            if kill -0 $BG 2>/dev/null; then
+              echo "=== heartbeat $(date -u +%H:%M:%S) | build.log lines: $(wc -l < build.log 2>/dev/null) ==="
               ps -eo pcpu,pmem,etime,comm,args --sort=-pcpu 2>/dev/null | head -6 | cut -c1-150 || true
               free -m | sed -n '2p' || true
               df -h / | tail -1 || true
-            done ) &
-          HB=$!
-          game-ci build work/proj/ExportedProject \
-            --target-platform Android \
-            --build-name SarahsHouse \
-            --builds-path build \
-            --allow-dirty-build 2>&1 | tee build.log
-          RC=${PIPESTATUS[0]}
-          kill $HB 2>/dev/null || true
+            fi
+          done
+          wait $BG
+          sleep 2
+          RC=$(cat build.rc 2>/dev/null || echo 1)
           echo "===== build exit code: $RC ====="
           echo "===== total compiler error lines ====="
           grep -cE "error CS[0-9]+" build.log || true
