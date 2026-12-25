@@ -265,6 +265,10 @@ jobs:
           echo "===== build outputs ====="
           ls -la build 2>/dev/null || true
           find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
+          echo "===== last 80 lines of build.log ====="
+          tail -n 80 build.log 2>/dev/null || true
+          echo "===== key error lines ====="
+          grep -niE "aborting batchmode|error building player|buildfailedexception|build completed with a result|no space left|out of memory|fatal error|exception:|error:" build.log 2>/dev/null | tail -60 || true
           exit $RC
 
       - name: Save Unity Library cache
@@ -283,5 +287,6 @@ jobs:
           path: |
             build/Android
             work/proj/ExportedProject/build/Android
+            build.log
           if-no-files-found: warn
           retention-days: 7
