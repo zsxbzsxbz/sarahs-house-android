@@ -30,6 +30,9 @@ jobs:
           fi
           free -h
 
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download and unzip exported project
         env:
           GH_TOKEN: ${{ github.token }}
