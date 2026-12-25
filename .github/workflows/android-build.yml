@@ -80,6 +80,47 @@ jobs:
               f.write('UNITY_PASSWORD=' + p2 + '\n')
           EOF
 
+      - name: Patch ClothingOverlapTestFeature.cs
+        run: |
+          python3 - <<'EOF'
+          import os
+          p = 'work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/AuntsHouse/Rendering/ClothingOverlapTestFeature.cs'
+          if not os.path.exists(p):
+              print('PATCH: file not found:', p)
+              raise SystemExit(0)
+          s = open(p, encoding='utf-8-sig').read()
+          lines = s.splitlines(keepends=True)
+          print('--- original lines 115-140 ---')
+          for i in range(114, min(140, len(lines))):
+              print('%d: %s' % (i + 1, lines[i]), end='')
+          idx = None
+          for i, l in enumerate(lines):
+              if 'OnCameraPreCull' in l:
+                  idx = i
+                  break
+          if idx is None:
+              print('PATCH: no OnCameraPreCull found, skip')
+          else:
+              start = idx
+              j = idx - 1
+              while j >= 0 and lines[j].strip().startswith('['):
+                  start = j
+                  j -= 1
+              k = idx
+              while k < len(lines) and '{' not in lines[k]:
+                  k += 1
+              depth = 0
+              end = k
+              for m in range(k, len(lines)):
+                  depth += lines[m].count('{') - lines[m].count('}')
+                  end = m
+                  if depth <= 0:
+                      break
+              open(p, 'w', encoding='utf-8-sig').write(''.join(lines[:start] + lines[end + 1:]))
+              print('PATCH: removed lines %d-%d (OnCameraPreCull override)' % (start + 1, end + 1))
+          print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
+          EOF
+
       - name: Build Android APK
         run: |
           game-ci --version || true
