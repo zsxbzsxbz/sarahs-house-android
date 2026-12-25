@@ -15,7 +15,8 @@ jobs:
     steps:
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /var/lib/docker /var/lib/containerd
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          docker system prune -af --volumes || true
           sudo apt-get clean
           df -h /
 
@@ -48,23 +49,33 @@ jobs:
           cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
           df -h /
 
+      - name: Install GameCI CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/game-ci/cli/main/install.sh | sh
+          echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
+          ls -la "$HOME/.game-ci/bin"
+
       - name: Build Android APK
-        uses: game-ci/unity-builder@v4
         env:
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          projectPath: work/proj/ExportedProject
-          targetPlatform: Android
-          buildName: SarahsHouse
-          buildsPath: build
-          allowDirtyBuild: true
+        run: |
+          game-ci --version || true
+          game-ci build work/proj/ExportedProject \
+            --target-platform Android \
+            --build-name SarahsHouse \
+            --builds-path build
+          echo "===== build outputs ====="
+          ls -la build 2>/dev/null || true
+          find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
 
       - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: build/Android
+          path: |
+            build/Android
+            work/proj/ExportedProject/build/Android
           if-no-files-found: warn
           retention-days: 7
