@@ -5,7 +5,7 @@ on:
 
 permissions:
   actions: read
-  contents: read
+  contents: write
 
 env:
   # 0 = IL2CPP (required for ARM64) | 1 = Mono (fast, ARMv7 only)
@@ -937,11 +937,29 @@ jobs:
 
       - name: Build Android APK
         timeout-minutes: 240
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           game-ci --version || true
           cd /mnt/work
           rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
           set +e
+          TICK=0
+          ci_push() {
+            S="$GITHUB_WORKSPACE/ci-status"
+            mkdir -p "$S" 2>/dev/null || true
+            cp -f /mnt/work/heartbeat.log "$S/heartbeat.log" 2>/dev/null || true
+            cp -f /mnt/work/disk_audit.txt "$S/disk_audit.txt" 2>/dev/null || true
+            tail -n 80 /mnt/work/build.log > "$S/build_tail.txt" 2>/dev/null || true
+            df -h / > "$S/df.txt" 2>/dev/null || true
+            free -m > "$S/free.txt" 2>/dev/null || true
+            ( cd "$GITHUB_WORKSPACE" 2>/dev/null && \
+              git config user.name "ci-heartbeat" && \
+              git config user.email "ci-heartbeat@users.noreply.github.com" && \
+              git add -A ci-status 2>/dev/null && \
+              { git commit -q -m "ci heartbeat $(date -u +%H:%M:%S) tick=${TICK:-0}" 2>/dev/null || true; } && \
+              git push -q --force origin "HEAD:refs/heads/ci-heartbeat" 2>/dev/null ) || echo "ci_push failed (ci-heartbeat branch not updated - check contents:write permission)"
+          }
           echo "CMD: game-ci build proj/ExportedProject --target-platform Android --build-name SarahsHouse --builds-path build --versioning-strategy None --androidVersionCode 1 --allow-dirty-build"
           ( game-ci build proj/ExportedProject \
               --target-platform Android \
@@ -951,6 +969,8 @@ jobs:
               --androidVersionCode 1 \
               --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
           BG=$!
+          sleep 20
+          ci_push
           (
             while kill -0 "$BG" 2>/dev/null; do
               sleep 60
@@ -976,6 +996,8 @@ jobs:
                 docker image prune -f 2>/dev/null || true
                 df -h / 2>/dev/null | tee -a /mnt/work/heartbeat.log || true
               fi
+              TICK=$((TICK + 1))
+              if [ $((TICK % 3)) -eq 0 ]; then ci_push; fi
             done
           ) &
           HB=$!
@@ -984,6 +1006,7 @@ jobs:
           kill "$HB" 2>/dev/null || true
           wait "$HB" 2>/dev/null || true
           sleep 2
+          ci_push
           RC=$(cat build.rc 2>/dev/null || echo 1)
           echo "===== build exit code: $RC ====="
           echo "===== total compiler error lines ====="
