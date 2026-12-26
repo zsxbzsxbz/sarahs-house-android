@@ -1015,29 +1015,57 @@ jobs:
                   echo "[Library/Bee]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/* 2>/dev/null | sort -rn | head -10
                   echo "[Bee/Android]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/* 2>/dev/null | sort -rn | head -10
                   echo "[Bee/Android/Prj]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/* 2>/dev/null | sort -rn | head -10
+                  echo "[IL2CPP sub]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP/* 2>/dev/null | sort -rn | head -15
                   echo "[proj top]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -rn | head -10
                   echo "[docker]"; timeout 15 du -ms /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null
                   echo "[/var top]"; timeout 15 du -ms /var/* 2>/dev/null | sort -rn | head -8
                 } >> /mnt/work/sizes.log 2>&1 || true
               fi
-              # --- v25: IL2CPP intermediates actually live under Library/Bee (build.log shows
-              #     Library/Bee/Android/Prj/IL2CPP/Il2CppBackup and Library/Bee/artifacts/Android/il2cppOutput),
-              #     NOT Temp -> reclaim them as soon as Gradle starts ("Building Gradle project" / gradle process) ---
+              # --- v26: IL2CPP intermediates live under Library/Bee, but NEVER delete the generated Gradle project.
+              #     v25 removed Library/Bee/Android/Prj/IL2CPP whole -> gradle failed:
+              #     "Could not read build file .../IL2CPP/Gradle/unityLibrary/build.gradle as it does not exist".
+              #     v26 keeps .../IL2CPP/Gradle and removes only il2cppOutput / Il2CppBackup / other siblings ---
               if pgrep -f 'gradle' >/dev/null 2>&1 || grep -q 'Building Gradle project' /mnt/work/build.log 2>/dev/null; then
-                for d in $(timeout 15 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null) \
-                         /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP; do
+                for d in $(timeout 15 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null); do
                   if [ -d "$d" ]; then
                     SZ=$(timeout 30 du -sm "$d" 2>/dev/null | awk '{print $1}')
                     echo ">>> Gradle started: removing IL2CPP intermediate $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
                     rm -rf "$d" 2>/dev/null || true
                   fi
                 done
+                IL2=/mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP
+                if [ -d "$IL2" ]; then
+                  for sub in "$IL2"/*; do
+                    [ -e "$sub" ] || continue
+                    bn=$(basename "$sub")
+                    if [ "$bn" = "Gradle" ]; then
+                      echo ">>> keeping $sub (the Gradle project must survive!)" | tee -a /mnt/work/heartbeat.log
+                      continue
+                    fi
+                    SZ=$(timeout 30 du -sm "$sub" 2>/dev/null | awk '{print $1}')
+                    echo ">>> Gradle started: removing IL2CPP sibling $sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    rm -rf "$sub" 2>/dev/null || true
+                  done
+                fi
                 df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
                 SA=/mnt/work/proj/ExportedProject/Temp/StagingArea
                 if [ -d "$SA" ]; then
                   SZ=$(timeout 15 du -sm "$SA" 2>/dev/null | awk '{print $1}')
                   echo ">>> also removing Temp/StagingArea (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
                   rm -rf "$SA" 2>/dev/null || true
+                fi
+                # v26 last resort: still <4G free while gradle runs -> drop big caches gradle no longer reads
+                AVN=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
+                case "${AVN:-}" in ''|*[!0-9]*) AVN=99 ;; esac
+                if [ "$AVN" -lt 4 ]; then
+                  for c in /mnt/work/proj/ExportedProject/Library/Bee/artifacts /mnt/work/proj/ExportedProject/Library/PlayerDataCache; do
+                    if [ -d "$c" ]; then
+                      SZ=$(timeout 30 du -sm "$c" 2>/dev/null | awk '{print $1}')
+                      echo ">>> LOW SPACE (<4G): also removing $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                      rm -rf "$c" 2>/dev/null || true
+                    fi
+                  done
+                  df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
                 fi
               fi
               TICK=$((TICK + 1))
