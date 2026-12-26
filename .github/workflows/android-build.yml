@@ -40,6 +40,9 @@ jobs:
           sudo rm -rf /home/packer /home/linuxbrew /opt/pipx /opt/pipx_bin /opt/runner-cache \
             /opt/actionarchivecache /opt/pipelinesagent-cache /opt/hca /opt/primer \
             /opt/post-generation /usr/src /usr/include 2>/dev/null || true
+          # v27: more host leftovers (firefox/snapd/podman/postgresql/kernel modules/aws-sam-cli/n) ~1.0G
+          sudo rm -rf /usr/lib/firefox /usr/lib/snapd /usr/lib/podman /usr/lib/postgresql \
+            /usr/lib/modules /usr/local/aws-sam-cli /usr/local/n 2>/dev/null || true
           docker system prune -af --volumes || true
           docker builder prune -af || true
           sudo apt-get clean
@@ -651,7 +654,7 @@ jobs:
                   return pos, ('object',)
               if et == 0x0F:  # Ptr
                   return parse_type(sig, pos, ctx, gen)
-              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? careful: 0x1E is MVar, 0x45 pinned
+              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? 0x1E is MVar, 0x45 pinned
                   if et == 0x1E:  # MVar
                       _, pos = cmp_uint(sig, pos)
                       return pos, ('var',)
@@ -942,7 +945,11 @@ jobs:
           sudo du -xsh /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -h | tail -25 || true
           echo "=== docker ==="
           sudo du -xsh /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          docker info --format 'DockerRootDir={{.DockerRootDir}}' 2>/dev/null || true
           docker system df 2>/dev/null || true
+          echo "=== where is the rest? (v27) ==="
+          sudo du -xsh /usr/share/* 2>/dev/null | sort -h | tail -12 || true
+          sudo du -xsh /home/runner/* /home/runner/.??* /root /tmp/* 2>/dev/null | sort -h | tail -15 || true
           } | tee /mnt/work/disk_audit.txt
 
       - name: Build Android APK
@@ -1019,53 +1026,80 @@ jobs:
                   echo "[proj top]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -rn | head -10
                   echo "[docker]"; timeout 15 du -ms /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null
                   echo "[/var top]"; timeout 15 du -ms /var/* 2>/dev/null | sort -rn | head -8
+                  echo "[/home top]"; timeout 15 sudo du -ms /home/runner/* /home/runner/.??* /root /tmp/* 2>/dev/null | sort -rn | head -10
+                  echo "[/usr top]"; timeout 15 du -ms /usr/* 2>/dev/null | sort -rn | head -6
                 } >> /mnt/work/sizes.log 2>&1 || true
               fi
-              # --- v26: IL2CPP intermediates live under Library/Bee, but NEVER delete the generated Gradle project.
-              #     v25 removed Library/Bee/Android/Prj/IL2CPP whole -> gradle failed:
-              #     "Could not read build file .../IL2CPP/Gradle/unityLibrary/build.gradle as it does not exist".
-              #     v26 keeps .../IL2CPP/Gradle and removes only il2cppOutput / Il2CppBackup / other siblings ---
-              if pgrep -f 'gradle' >/dev/null 2>&1 || grep -q 'Building Gradle project' /mnt/work/build.log 2>/dev/null; then
-                for d in $(timeout 15 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null); do
-                  if [ -d "$d" ]; then
-                    SZ=$(timeout 30 du -sm "$d" 2>/dev/null | awk '{print $1}')
-                    echo ">>> Gradle started: removing IL2CPP intermediate $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                    rm -rf "$d" 2>/dev/null || true
-                  fi
+              # --- v27: gradle-started cleanup, ONCE (flag file). ALL rm use sudo:
+              #     the Unity container runs as root, so runner-owned rm -rf can silently fail on root-owned dirs.
+              #     Keep .../IL2CPP/Gradle (v25 mistake); everything else under Bee + big caches is disposable. ---
+              if [ ! -f /mnt/work/.gradle_cleanup_done ] && { pgrep -f 'gradle' >/dev/null 2>&1 || grep -q 'Building Gradle project' /mnt/work/build.log 2>/dev/null; }; then
+                echo ">>> Gradle started: cleanup phase (sudo)" | tee -a /mnt/work/heartbeat.log
+                for d in $(timeout 20 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null); do
+                  SZ=$(timeout 30 sudo du -sm "$d" 2>/dev/null | awk '{print $1}')
+                  echo ">>> sudo rm IL2CPP intermediate $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                  sudo rm -rf "$d" 2>/dev/null || true
                 done
                 IL2=/mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP
                 if [ -d "$IL2" ]; then
                   for sub in "$IL2"/*; do
                     [ -e "$sub" ] || continue
-                    bn=$(basename "$sub")
-                    if [ "$bn" = "Gradle" ]; then
+                    if [ "$(basename "$sub")" = "Gradle" ]; then
                       echo ">>> keeping $sub (the Gradle project must survive!)" | tee -a /mnt/work/heartbeat.log
                       continue
                     fi
-                    SZ=$(timeout 30 du -sm "$sub" 2>/dev/null | awk '{print $1}')
-                    echo ">>> Gradle started: removing IL2CPP sibling $sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                    rm -rf "$sub" 2>/dev/null || true
+                    SZ=$(timeout 30 sudo du -sm "$sub" 2>/dev/null | awk '{print $1}')
+                    echo ">>> sudo rm IL2CPP sibling $sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$sub" 2>/dev/null || true
                   done
                 fi
-                df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
-                SA=/mnt/work/proj/ExportedProject/Temp/StagingArea
-                if [ -d "$SA" ]; then
-                  SZ=$(timeout 15 du -sm "$SA" 2>/dev/null | awk '{print $1}')
-                  echo ">>> also removing Temp/StagingArea (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                  rm -rf "$SA" 2>/dev/null || true
+                # Library/Bee/artifacts: keep objcopy_* (il2cpp symbols) just in case, drop the rest (d8kzr objects, Split, rsp)
+                ART=/mnt/work/proj/ExportedProject/Library/Bee/artifacts
+                if [ -d "$ART" ]; then
+                  for sub in "$ART"/*; do
+                    [ -e "$sub" ] || continue
+                    case "$(basename "$sub")" in
+                      objcopy*) echo ">>> keeping $sub (symbols)"; continue ;;
+                    esac
+                    SZ=$(timeout 30 sudo du -sm "$sub" 2>/dev/null | awk '{print $1}')
+                    echo ">>> sudo rm Bee/artifacts/$sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$sub" 2>/dev/null || true
+                  done
                 fi
-                # v26 last resort: still <4G free while gradle runs -> drop big caches gradle no longer reads
+                for c in /mnt/work/proj/ExportedProject/Library/PlayerDataCache \
+                         /mnt/work/proj/ExportedProject/Temp/StagingArea; do
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 30 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> gradle-phase sudo rm $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                done
+                touch /mnt/work/.gradle_cleanup_done
+                df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
+              fi
+              # --- v27: staged emergency cleanup while gradle keeps growing (free < 6G -> Library/Artifacts; < 4G -> Assets) ---
+              if [ -f /mnt/work/.gradle_cleanup_done ]; then
                 AVN=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
                 case "${AVN:-}" in ''|*[!0-9]*) AVN=99 ;; esac
-                if [ "$AVN" -lt 4 ]; then
-                  for c in /mnt/work/proj/ExportedProject/Library/Bee/artifacts /mnt/work/proj/ExportedProject/Library/PlayerDataCache; do
-                    if [ -d "$c" ]; then
-                      SZ=$(timeout 30 du -sm "$c" 2>/dev/null | awk '{print $1}')
-                      echo ">>> LOW SPACE (<4G): also removing $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                      rm -rf "$c" 2>/dev/null || true
-                    fi
-                  done
-                  df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
+                if [ "$AVN" -lt 6 ] && [ ! -f /mnt/work/.cleanup_libartifacts ]; then
+                  touch /mnt/work/.cleanup_libartifacts
+                  c=/mnt/work/proj/ExportedProject/Library/Artifacts
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 30 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> LOW (<6G free): sudo rm $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                  df -h / | tail -1 | tee -a /mnt/work/heartbeat.log || true
+                fi
+                if [ "$AVN" -lt 4 ] && [ ! -f /mnt/work/.cleanup_assets ]; then
+                  touch /mnt/work/.cleanup_assets
+                  c=/mnt/work/proj/ExportedProject/Assets
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 60 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> LOW (<4G free): sudo rm $c (${SZ:-?}M) - Unity already handed off to gradle" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                  df -h / | tail -1 | tee -a /mnt/work/heartbeat.log || true
                 fi
               fi
               TICK=$((TICK + 1))
@@ -1137,6 +1171,7 @@ jobs:
             /mnt/work/build.log
             /mnt/work/heartbeat.log
             /mnt/work/disk_audit.txt
+            /mnt/work/sizes.log
           if-no-files-found: warn
           retention-days: 7
 
