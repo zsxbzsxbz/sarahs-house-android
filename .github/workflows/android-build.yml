@@ -40,9 +40,11 @@ jobs:
           sudo rm -rf /home/packer /home/linuxbrew /opt/pipx /opt/pipx_bin /opt/runner-cache \
             /opt/actionarchivecache /opt/pipelinesagent-cache /opt/hca /opt/primer \
             /opt/post-generation /usr/src /usr/include 2>/dev/null || true
-          # v27: more host leftovers (firefox/snapd/podman/postgresql/kernel modules/aws-sam-cli/n) ~1.0G
+          # v27 added: firefox/snapd/podman/postgresql/kernel modules/aws-sam-cli/n
+          # v28: NEVER delete /usr/lib/modules! v27 did, and docker run failed with
+          #      "failed to add the host <=> sandbox pair interfaces: operation not supported" (modprobe veth broke)
           sudo rm -rf /usr/lib/firefox /usr/lib/snapd /usr/lib/podman /usr/lib/postgresql \
-            /usr/lib/modules /usr/local/aws-sam-cli /usr/local/n 2>/dev/null || true
+            /usr/local/aws-sam-cli /usr/local/n 2>/dev/null || true
           docker system prune -af --volumes || true
           docker builder prune -af || true
           sudo apt-get clean
