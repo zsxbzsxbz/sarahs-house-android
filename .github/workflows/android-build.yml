@@ -1007,32 +1007,37 @@ jobs:
                 docker image prune -f 2>/dev/null || true
                 df -h / 2>/dev/null | tee -a /mnt/work/heartbeat.log || true
               fi
-              # --- v23: where does the disk go? snapshot biggest dirs every 3 ticks ---
+              # --- v25: where does the disk go? snapshot biggest dirs every 3 ticks ---
               if [ $((TICK % 3)) -eq 0 ]; then
                 { echo "--- $(date -u +%H:%M:%S) ---"
                   echo "[Temp]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Temp/* 2>/dev/null | sort -rn | head -10
                   echo "[Library]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -rn | head -10
+                  echo "[Library/Bee]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/* 2>/dev/null | sort -rn | head -10
+                  echo "[Bee/Android]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/* 2>/dev/null | sort -rn | head -10
+                  echo "[Bee/Android/Prj]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/* 2>/dev/null | sort -rn | head -10
                   echo "[proj top]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -rn | head -10
                   echo "[docker]"; timeout 15 du -ms /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null
                   echo "[/var top]"; timeout 15 du -ms /var/* 2>/dev/null | sort -rn | head -8
                 } >> /mnt/work/sizes.log 2>&1 || true
               fi
-              # --- v23: once Gradle packaging has started, IL2CPP C++/obj intermediates are dead weight ---
-              if pgrep -f 'gradle' >/dev/null 2>&1; then
-                for d in $(timeout 10 find /mnt/work/proj/ExportedProject -maxdepth 4 -type d -name il2cppOutput 2>/dev/null); do
-                  SZ=$(timeout 15 du -sm "$d" 2>/dev/null | awk '{print $1}')
-                  echo ">>> Gradle running: removing $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                  rm -rf "$d" 2>/dev/null || true
+              # --- v25: IL2CPP intermediates actually live under Library/Bee (build.log shows
+              #     Library/Bee/Android/Prj/IL2CPP/Il2CppBackup and Library/Bee/artifacts/Android/il2cppOutput),
+              #     NOT Temp -> reclaim them as soon as Gradle starts ("Building Gradle project" / gradle process) ---
+              if pgrep -f 'gradle' >/dev/null 2>&1 || grep -q 'Building Gradle project' /mnt/work/build.log 2>/dev/null; then
+                for d in $(timeout 15 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null) \
+                         /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP; do
+                  if [ -d "$d" ]; then
+                    SZ=$(timeout 30 du -sm "$d" 2>/dev/null | awk '{print $1}')
+                    echo ">>> Gradle started: removing IL2CPP intermediate $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    rm -rf "$d" 2>/dev/null || true
+                  fi
                 done
+                df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
                 SA=/mnt/work/proj/ExportedProject/Temp/StagingArea
                 if [ -d "$SA" ]; then
-                  AVN=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
-                  case "${AVN:-}" in ''|*[!0-9]*) AVN=99 ;; esac
-                  if [ "$AVN" -lt 8 ]; then
-                    SZ=$(timeout 15 du -sm "$SA" 2>/dev/null | awk '{print $1}')
-                    echo ">>> LOW SPACE (<8G): also removing Temp/StagingArea (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
-                    rm -rf "$SA" 2>/dev/null || true
-                  fi
+                  SZ=$(timeout 15 du -sm "$SA" 2>/dev/null | awk '{print $1}')
+                  echo ">>> also removing Temp/StagingArea (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                  rm -rf "$SA" 2>/dev/null || true
                 fi
               fi
               TICK=$((TICK + 1))
