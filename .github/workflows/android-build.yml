@@ -30,6 +30,16 @@ jobs:
             /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/share/azure-cli \
             /usr/local/share/pixi /opt/conda /usr/share/doc /usr/share/man /usr/share/locale \
             /usr/local/share/nvm/.cache 2>/dev/null || true
+          # v23: host-only toolchains never used by a Docker-based Unity build (keep python3/git/docker/gh)
+          sudo rm -rf /usr/lib/llvm-* /usr/share/llvm* /usr/lib/cmake /usr/share/cmake* \
+            /usr/lib/gcc /usr/libexec/gcc /usr/share/gcc* /usr/share/perl* /usr/share/nodejs \
+            /usr/share/tcltk /usr/share/emacs 2>/dev/null || true
+          # v24: image leftovers confirmed by the run #28 disk audit (all unused at runtime): /home/packer 821M,
+          # /opt/runner-cache 746M, /opt/pipx 516M, /opt/actionarchivecache 277M, /opt/pipelinesagent-cache 209M,
+          # /home/linuxbrew 228M, /usr/include 190M, /usr/src 171M ...
+          sudo rm -rf /home/packer /home/linuxbrew /opt/pipx /opt/pipx_bin /opt/runner-cache \
+            /opt/actionarchivecache /opt/pipelinesagent-cache /opt/hca /opt/primer \
+            /opt/post-generation /usr/src /usr/include 2>/dev/null || true
           docker system prune -af --volumes || true
           docker builder prune -af || true
           sudo apt-get clean
@@ -747,10 +757,8 @@ jobs:
                   if ns == 'System' and nm == 'Type':
                       _, pos = ser_string(data, pos)
                       return pos
-                  # maybe enum by name: look up TypeRef table by name
                   for r in ctx.md.TypeRef.rows:
                       if str(r.TypeName) == nm.split('.')[-1]:
-                          # cannot easily know enum-ness; assume enum 4 bytes
                           return pos + 4
                   return pos + 4
               if k == 'valuetype':
@@ -926,12 +934,14 @@ jobs:
           sudo du -xsh /usr /opt /var /home /mnt/* 2>/dev/null | sort -h | tail -20 || true
           echo "=== /usr /opt /home breakdown ==="
           sudo du -xsh /usr/* /opt/* /home/* 2>/dev/null | sort -h | tail -25 || true
+          echo "=== /usr/lib /usr/local breakdown ==="
+          sudo du -xsh /usr/lib/* /usr/local/* 2>/dev/null | sort -h | tail -20 || true
           echo "=== /mnt/work breakdown ==="
           sudo du -xsh /mnt/work /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -h | tail -15 || true
           echo "=== Library breakdown ==="
           sudo du -xsh /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -h | tail -25 || true
           echo "=== docker ==="
-          sudo du -xsh /mnt/docker /var/lib/docker 2>/dev/null || true
+          sudo du -xsh /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null || true
           docker system df 2>/dev/null || true
           } | tee /mnt/work/disk_audit.txt
 
@@ -953,6 +963,7 @@ jobs:
             tail -n 80 /mnt/work/build.log > "$S/build_tail.txt" 2>/dev/null || true
             df -h / > "$S/df.txt" 2>/dev/null || true
             free -m > "$S/free.txt" 2>/dev/null || true
+            cp -f /mnt/work/sizes.log "$S/sizes.log" 2>/dev/null || true
             ( cd "$GITHUB_WORKSPACE" 2>/dev/null && \
               git config user.name "ci-heartbeat" && \
               git config user.email "ci-heartbeat@users.noreply.github.com" && \
@@ -995,6 +1006,34 @@ jobs:
                 rm -rf "$HOME/.cache" /tmp/pear 2>/dev/null || true
                 docker image prune -f 2>/dev/null || true
                 df -h / 2>/dev/null | tee -a /mnt/work/heartbeat.log || true
+              fi
+              # --- v23: where does the disk go? snapshot biggest dirs every 3 ticks ---
+              if [ $((TICK % 3)) -eq 0 ]; then
+                { echo "--- $(date -u +%H:%M:%S) ---"
+                  echo "[Temp]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Temp/* 2>/dev/null | sort -rn | head -10
+                  echo "[Library]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -rn | head -10
+                  echo "[proj top]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -rn | head -10
+                  echo "[docker]"; timeout 15 du -ms /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null
+                  echo "[/var top]"; timeout 15 du -ms /var/* 2>/dev/null | sort -rn | head -8
+                } >> /mnt/work/sizes.log 2>&1 || true
+              fi
+              # --- v23: once Gradle packaging has started, IL2CPP C++/obj intermediates are dead weight ---
+              if pgrep -f 'gradle' >/dev/null 2>&1; then
+                for d in $(timeout 10 find /mnt/work/proj/ExportedProject -maxdepth 4 -type d -name il2cppOutput 2>/dev/null); do
+                  SZ=$(timeout 15 du -sm "$d" 2>/dev/null | awk '{print $1}')
+                  echo ">>> Gradle running: removing $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                  rm -rf "$d" 2>/dev/null || true
+                done
+                SA=/mnt/work/proj/ExportedProject/Temp/StagingArea
+                if [ -d "$SA" ]; then
+                  AVN=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
+                  case "${AVN:-}" in ''|*[!0-9]*) AVN=99 ;; esac
+                  if [ "$AVN" -lt 8 ]; then
+                    SZ=$(timeout 15 du -sm "$SA" 2>/dev/null | awk '{print $1}')
+                    echo ">>> LOW SPACE (<8G): also removing Temp/StagingArea (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    rm -rf "$SA" 2>/dev/null || true
+                  fi
+                fi
               fi
               TICK=$((TICK + 1))
               if [ $((TICK % 3)) -eq 0 ]; then ci_push; fi
