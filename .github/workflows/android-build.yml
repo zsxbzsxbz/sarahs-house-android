@@ -245,6 +245,40 @@ jobs:
           echo "--- DeviceBootstrap.cs ---"
           cat "$D/DeviceBootstrap.cs"
 
+      - name: Patch DisclamerMenu.cs bootstrap fallback (v30)
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+          p = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/DisclamerMenu.cs'
+          print('PATCH v30 target:', p, 'exists=', os.path.exists(p))
+          if not os.path.exists(p):
+              raise SystemExit('ERROR: DisclamerMenu.cs not found')
+          s = open(p, encoding='utf-8-sig').read()
+          print('--- before: head ---')
+          print(s[:1200])
+          changed = False
+          if 'SarahBootstrapHelper' in s:
+              print('PATCH v30: already patched, skip')
+          else:
+              m = re.search(r'void\s+Awake\s*\(\s*\)\s*\{', s)
+              if m:
+                  ins = ('\n        UnityEngine.QualitySettings.vSyncCount = 0;\n'
+                         '        UnityEngine.Application.targetFrameRate = 120;\n'
+                         '        UnityEngine.Debug.Log("[SarahBootstrap] Awake applied targetFrameRate=" + UnityEngine.Application.targetFrameRate);\n')
+                  s = s[:m.end()] + ins + s[m.end():]
+                  print('PATCH v30: Awake injected at char', m.end())
+              else:
+                  print('PATCH v30: WARN Awake pattern not found; helper class only')
+              s += '\npublic static class SarahBootstrapHelper\n{\n    [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.BeforeSplashScreen)]\n    private static void Apply()\n    {\n        UnityEngine.QualitySettings.vSyncCount = 0;\n        UnityEngine.Application.targetFrameRate = 120;\n        UnityEngine.Debug.Log("[SarahBootstrap] RuntimeInit applied targetFrameRate=" + UnityEngine.Application.targetFrameRate);\n    }\n}\n'
+              open(p, 'w', encoding='utf-8-sig').write(s)
+              changed = True
+          print('PATCH v30: changed =', changed)
+          print('--- after: tail ---')
+          print(s[-1400:])
+          print('PATCH v30: has SarahBootstrapHelper =', 'SarahBootstrapHelper' in s)
+          print('PATCH v30: has Awake injection =', '[SarahBootstrap] Awake applied' in s)
+          PYEOF
+
       - name: Set Android scripting backend from FORCE_MONO
         env:
           FORCE_MONO: ${{ env.FORCE_MONO }}
@@ -387,6 +421,54 @@ jobs:
           show('AFTER')
           print('VERSIONCODE PATCH DONE, AndroidBundleVersionCode hit =', hit)
           EOF
+
+      - name: Lock screen orientation to landscape (v31)
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          print('--- BEFORE orientation lines ---')
+          for i, l in enumerate(lines):
+              if ('Orientation' in l) or ('Autorotate' in l) or ('OSAutorotation' in l):
+                  print('  %d: %s' % (i + 1, l.rstrip()))
+          want = [('defaultInterfaceOrientation', '4'),
+                  ('allowedAutorotateToPortrait', '0'),
+                  ('allowedAutorotateToPortraitUpsideDown', '0'),
+                  ('allowedAutorotateToLandscapeRight', '1'),
+                  ('allowedAutorotateToLandscapeLeft', '1')]
+          for key, val in want:
+              hit = False
+              for i, l in enumerate(lines):
+                  if l.strip().startswith(key + ':'):
+                      ind = l[:len(l) - len(l.lstrip())]
+                      lines[i] = ind + key + ': ' + val + '\n'
+                      hit = True
+                      break
+              if not hit:
+                  for i, l in enumerate(lines):
+                      if l.strip() == 'PlayerSettings:':
+                          lines.insert(i + 1, '  ' + key + ': ' + val + '\n')
+                          hit = True
+                          break
+              print('ORIENT SET %s=%s hit=%s' % (key, val, hit))
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          print('--- AFTER orientation lines ---')
+          for i, l in enumerate(lines):
+              if ('Orientation' in l) or ('Autorotate' in l) or ('OSAutorotation' in l):
+                  print('  %d: %s' % (i + 1, l.rstrip()))
+
+          q = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/DisclamerMenu.cs'
+          cs = open(q, encoding='utf-8-sig').read()
+          if 'SarahOrientationHelper' not in cs:
+              cs += '\npublic static class SarahOrientationHelper\n{\n    [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.BeforeSplashScreen)]\n    private static void Apply()\n    {\n        UnityEngine.Screen.autorotateToPortrait = false;\n        UnityEngine.Screen.autorotateToPortraitUpsideDown = false;\n        UnityEngine.Screen.autorotateToLandscapeLeft = true;\n        UnityEngine.Screen.autorotateToLandscapeRight = true;\n        UnityEngine.Screen.orientation = UnityEngine.ScreenOrientation.AutoRotation;\n        UnityEngine.Debug.Log("[SarahBootstrap] orientation lock: AutoRotation landscape only");\n    }\n}\n'
+              open(q, 'w', encoding='utf-8-sig').write(cs)
+              print('ORIENT: appended SarahOrientationHelper to DisclamerMenu.cs')
+          else:
+              print('ORIENT: SarahOrientationHelper already present')
+          print('ORIENT: has SarahOrientationHelper =', 'SarahOrientationHelper' in cs)
+          PYEOF
 
       - name: Scan and fix DLL module kind (CIL Linker guard)
         run: |
@@ -1184,6 +1266,31 @@ jobs:
             exit 1
           fi
           exit $RC
+
+      - name: Verify v31 bootstrap and orientation in built APK (hard gate)
+        if: success()
+        run: |
+          set -e
+          APK=$(find /mnt/work -maxdepth 6 -type f -name '*.apk' 2>/dev/null | head -1)
+          echo "APK=$APK"
+          test -n "$APK"
+          ls -l "$APK"
+          unzip -l "$APK" | grep -i "global-metadata.dat"
+          unzip -p "$APK" assets/bin/Data/Managed/Metadata/global-metadata.dat > /tmp/gm.dat
+          ls -l /tmp/gm.dat
+          echo "--- bootstrap strings in APK metadata ---"
+          strings /tmp/gm.dat | grep -E "SarahBootstrap|SarahOrientation|DeviceBootstrap" | head -10 || true
+          strings /tmp/gm.dat | grep -q "SarahBootstrapHelper"
+          strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
+          echo "--- AndroidManifest orientation ---"
+          unzip -p "$APK" AndroidManifest.xml > /tmp/am.bin
+          ls -l /tmp/am.bin
+          python3 - <<'PYEOF'
+          data = open('/tmp/am.bin', 'rb').read()
+          for s in ('sensorLandscape', 'landscape', 'fullSensor', 'portrait', 'unspecified'):
+              print('manifest contains %-16s utf8=%s utf16le=%s' % (s, (s.encode() in data), (s.encode('utf-16-le') in data)))
+          PYEOF
+          echo "V31_CHECK=OK: SarahBootstrapHelper + SarahOrientationHelper are compiled into this APK"
 
       - name: Upload APK
         if: always()
