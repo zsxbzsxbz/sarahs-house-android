@@ -25,10 +25,17 @@ jobs:
             /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules \
             /usr/local/aws-cli /usr/local/aws /opt/az /usr/lib/jvm /usr/share/sbt \
             /usr/local/rustup /usr/local/cargo /home/runner/.cache /home/runner/.npm
+          # extra safe removals (nothing here is needed by a Docker-based Unity build)
+          sudo rm -rf /usr/local/go /usr/lib/R /usr/share/R /usr/local/share/kotlin /usr/share/kotlin \
+            /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/share/azure-cli \
+            /usr/local/share/pixi /opt/conda /usr/share/doc /usr/share/man /usr/share/locale \
+            /usr/local/share/nvm/.cache 2>/dev/null || true
           docker system prune -af --volumes || true
           docker builder prune -af || true
           sudo apt-get clean
-          sudo rm -rf /var/lib/apt/lists/*
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb 2>/dev/null || true
+          echo "--- after free: top dirs ---"
+          sudo du -xsh /usr /opt /var /home /usr/local 2>/dev/null | sort -h | tail -10 || true
           df -h
 
       - name: Relocate Docker to /mnt if available
@@ -60,7 +67,7 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: Add swap (10G) to survive memory spikes
+      - name: Add swap (disk 4G + zram 6G) to survive memory spikes
         run: |
           free -h
           for f in $(swapon --show=NAME --noheadings 2>/dev/null || true); do
@@ -69,18 +76,31 @@ jobs:
               sudo rm -f "$f" 2>/dev/null || true
             fi
           done
+          # zram = compressed swap held in RAM, costs 0 disk (gives back ~6G vs the old 10G swapfile)
+          ZRAM_OK=0
+          sudo swapoff /dev/zram0 2>/dev/null || true
+          if sudo modprobe zram 2>/dev/null && [ -e /sys/block/zram0/disksize ]; then
+            echo 6G | sudo tee /sys/block/zram0/disksize >/dev/null 2>&1
+            echo 3G | sudo tee /sys/block/zram0/mem_limit >/dev/null 2>&1 || true
+            if sudo mkswap /dev/zram0 >/dev/null 2>&1 && sudo swapon -p 100 /dev/zram0 2>/dev/null; then
+              ZRAM_OK=1
+              echo "zram swap enabled (6G logical, mem_limit 3G, priority 100)"
+            fi
+          fi
+          SWAP_CAP=10
+          if [ "$ZRAM_OK" = "1" ]; then SWAP_CAP=4; fi
           SWAP_DEV=/mnt/swapfile2
           DIR=/mnt
           AVAIL_GB=$(df --output=avail -BG "$DIR" | tail -1 | tr -dc '0-9')
           SIZE_GB=$((AVAIL_GB - 5))
-          if [ "$SIZE_GB" -gt 10 ]; then SIZE_GB=10; fi
+          if [ "$SIZE_GB" -gt "$SWAP_CAP" ]; then SIZE_GB=$SWAP_CAP; fi
           if [ "$SIZE_GB" -lt 2 ]; then SIZE_GB=2; fi
-          echo "Creating ${SIZE_GB}G swap at ${SWAP_DEV} (avail ${AVAIL_GB}G on ${DIR})"
+          echo "Creating ${SIZE_GB}G disk swap at ${SWAP_DEV} (cap ${SWAP_CAP}G, avail ${AVAIL_GB}G on ${DIR})"
           sudo rm -f "$SWAP_DEV"
           sudo fallocate -l "${SIZE_GB}G" "$SWAP_DEV" || sudo dd if=/dev/zero of="$SWAP_DEV" bs=1M count=$((SIZE_GB * 1024)) status=none
           sudo chmod 600 "$SWAP_DEV"
           sudo mkswap "$SWAP_DEV"
-          sudo swapon "$SWAP_DEV"
+          sudo swapon -p 10 "$SWAP_DEV"
           sudo sysctl vm.swappiness=100 2>/dev/null || true
           free -h
           swapon --show
@@ -896,6 +916,21 @@ jobs:
           path: /mnt/work/proj/ExportedProject/Library
           key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
 
+      - name: Disk audit before build
+        continue-on-error: true
+        run: |
+          echo "=== df ==="; df -h / /mnt 2>/dev/null || df -h
+          echo "=== mem ==="; free -h; swapon --show || true
+          echo "=== top-level (largest last) ==="
+          sudo du -xsh /usr /opt /var /home /mnt/* 2>/dev/null | sort -h | tail -20 || true
+          echo "=== /mnt/work breakdown ==="
+          sudo du -xsh /mnt/work /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -h | tail -15 || true
+          echo "=== Library breakdown ==="
+          sudo du -xsh /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -h | tail -20 || true
+          echo "=== docker ==="
+          sudo du -xsh /mnt/docker /var/lib/docker 2>/dev/null || true
+          docker system df 2>/dev/null || true
+
       - name: Build Android APK
         timeout-minutes: 240
         run: |
@@ -922,7 +957,19 @@ jobs:
               SWP=$(timeout 5 free -m 2>/dev/null | awk 'NR==3{printf "used=%sMB", $3}')
               DISKR=$(timeout 5 df -h / 2>/dev/null | awk 'NR==2{printf "%s used, %s free (%s)", $3, $4, $5}')
               DISKM=$(timeout 5 df -h /mnt 2>/dev/null | awk 'NR==2{printf "%s free", $4}')
-              echo "=== heartbeat $(date -u +%H:%M:%S) | log=${LOGN:-?} lines | top=${TOP:-?} | mem ${MEM:-?} sw ${SWP:-?} | / ${DISKR:-?} | /mnt ${DISKM:-?} ==="
+              AVL=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
+              LIBSZ=$(timeout 8 du -sm /mnt/work/proj/ExportedProject/Library 2>/dev/null | awk '{print $1}')
+              TMPSZ=$(timeout 8 du -sm /mnt/work/proj/ExportedProject/Temp 2>/dev/null | awk '{print $1}')
+              DOCKSZ=$(timeout 8 du -sm /mnt/docker 2>/dev/null | awk '{print $1}')
+              echo "=== heartbeat $(date -u +%H:%M:%S) | log=${LOGN:-?} lines | top=${TOP:-?} | mem ${MEM:-?} sw ${SWP:-?} | / ${DISKR:-?} | /mnt ${DISKM:-?} | lib=${LIBSZ:-?}M tmp=${TMPSZ:-?}M docker=${DOCKSZ:-?}M ==="
+              case "${AVL:-}" in ''|*[!0-9]*) AVL=99 ;; esac
+              if [ "$AVL" -lt 4 ]; then
+                echo "!!! LOW DISK: only ${AVL}G free on / - emergency cleanup"
+                sudo rm -rf /usr/share/doc /usr/share/man /usr/share/locale /var/cache/apt /var/lib/apt/lists /usr/lib/R /usr/share/R /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/go 2>/dev/null || true
+                rm -rf "$HOME/.cache" /tmp/pear 2>/dev/null || true
+                docker image prune -f 2>/dev/null || true
+                df -h / 2>/dev/null || true
+              fi
             done
           ) &
           HB=$!
