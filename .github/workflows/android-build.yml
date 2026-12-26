@@ -224,6 +224,27 @@ jobs:
           print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
           EOF
 
+      - name: Inject device bootstrap (v29 fix 60Hz-vsync vs 120Hz-refresh mismatch)
+        run: |
+          D=/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp
+          ls -d "$D"
+          cat > "$D/DeviceBootstrap.cs" <<'EOF'
+          using UnityEngine;
+
+          public static class DeviceBootstrap
+          {
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
+              private static void Init()
+              {
+                  QualitySettings.vSyncCount = 0;
+                  Application.targetFrameRate = 120;
+                  Debug.Log("[DeviceBootstrap] applied: targetFrameRate=" + Application.targetFrameRate + " vSyncCount=" + QualitySettings.vSyncCount);
+              }
+          }
+          EOF
+          echo "--- DeviceBootstrap.cs ---"
+          cat "$D/DeviceBootstrap.cs"
+
       - name: Set Android scripting backend from FORCE_MONO
         env:
           FORCE_MONO: ${{ env.FORCE_MONO }}
@@ -656,7 +677,7 @@ jobs:
                   return pos, ('object',)
               if et == 0x0F:  # Ptr
                   return parse_type(sig, pos, ctx, gen)
-              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? 0x1E is MVar, 0x45 pinned
+              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? careful: 0x1E is MVar, 0x45 pinned
                   if et == 0x1E:  # MVar
                       _, pos = cmp_uint(sig, pos)
                       return pos, ('var',)
@@ -762,8 +783,10 @@ jobs:
                   if ns == 'System' and nm == 'Type':
                       _, pos = ser_string(data, pos)
                       return pos
+                  # maybe enum by name: look up TypeRef table by name
                   for r in ctx.md.TypeRef.rows:
                       if str(r.TypeName) == nm.split('.')[-1]:
+                          # cannot easily know enum-ness; assume enum 4 bytes
                           return pos + 4
                   return pos + 4
               if k == 'valuetype':
