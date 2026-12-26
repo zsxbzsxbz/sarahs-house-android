@@ -282,6 +282,44 @@ jobs:
           print('TARGET ARCH SET: ' + label)
           EOF
 
+      - name: Set Android version code (fix Gradle versionCode=0)
+        run: |
+          python3 - <<'EOF'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          print('BEFORE:')
+          for i, l in enumerate(lines):
+              if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
+                  print('  line %d: %s' % (i + 1, l.rstrip()))
+          hit = False
+          for i, l in enumerate(lines):
+              if l.strip().startswith('AndroidBundleVersionCode:'):
+                  indent = l[:len(l) - len(l.lstrip())]
+                  lines[i] = indent + 'AndroidBundleVersionCode: 1\n'
+                  hit = True
+                  break
+          if not hit:
+              for i, l in enumerate(lines):
+                  if l.strip() == 'PlayerSettings:':
+                      lines.insert(i + 1, '  AndroidBundleVersionCode: 1\n')
+                      hit = True
+                      break
+          if not hit:
+              raise SystemExit('ERROR: PlayerSettings block not found')
+          for i, l in enumerate(lines):
+              if l.strip().startswith('bundleVersion:'):
+                  v = l.split(':', 1)[1].strip()
+                  if v in ('', "''", '""'):
+                      indent = l[:len(l) - len(l.lstrip())]
+                      lines[i] = indent + 'bundleVersion: 1.0\n'
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          print('AFTER:')
+          for i, l in enumerate(lines):
+              if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
+                  print('  line %d: %s' % (i + 1, l.rstrip()))
+          EOF
+
       - name: Scan and fix DLL module kind (CIL Linker guard)
         run: |
           python3 - <<'PYEOF'
