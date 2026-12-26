@@ -105,11 +105,35 @@ jobs:
           cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: Install GameCI CLI
+      - name: Install GameCI CLI (pinned v0.1.86, authenticated, with direct-download fallback)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fsSL https://raw.githubusercontent.com/game-ci/cli/main/install.sh | sh
-          echo "$HOME/.game-ci/bin" >> "$GITHUB_PATH"
-          ls -la "$HOME/.game-ci/bin"
+          set -uo pipefail
+          BIN_DIR="$HOME/.game-ci/bin"
+          INSTALLER=/tmp/game-ci-install.sh
+          echo "== fetch installer script =="
+          curl -fsSL --retry 4 --retry-delay 3 https://raw.githubusercontent.com/game-ci/cli/main/install.sh -o "$INSTALLER"
+          echo "== try pinned v0.1.86 (skips anonymous api.github.com/releases/latest -> immune to runner-IP 403 rate limit) =="
+          if GAME_CI_VERSION=v0.1.86 GAME_CI_INSTALL="$BIN_DIR" sh "$INSTALLER"; then
+            echo "pinned installer OK"
+          else
+            echo "WARN: pinned installer failed; retry latest with authenticated GitHub API token"
+            GAME_CI_INSTALL="$BIN_DIR" sh "$INSTALLER" || true
+          fi
+          echo "== fallback: direct release tarball download (v0.1.86, linux-x64) =="
+          if [ ! -x "$BIN_DIR/game-ci" ]; then
+            mkdir -p "$BIN_DIR"
+            curl -fsSL --retry 4 --retry-delay 3 \
+              https://github.com/game-ci/cli/releases/download/v0.1.86/game-ci-linux-x64.tar.gz \
+              | tar -xz -C "$BIN_DIR"
+            chmod 755 "$BIN_DIR/game-ci"
+          fi
+          test -x "$BIN_DIR/game-ci"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="$BIN_DIR:$PATH"
+          ls -la "$BIN_DIR"
+          game-ci --version || true
 
       - name: Check Unity secrets
         env:
@@ -282,21 +306,24 @@ jobs:
           print('TARGET ARCH SET: ' + label)
           EOF
 
-      - name: Set Android version code (fix Gradle versionCode=0)
+      - name: Ensure Android versionCode and bundleVersion in ProjectSettings
         run: |
           python3 - <<'EOF'
           p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
           s = open(p, encoding='utf-8').read()
           lines = s.splitlines(keepends=True)
-          print('BEFORE:')
-          for i, l in enumerate(lines):
-              if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
-                  print('  line %d: %s' % (i + 1, l.rstrip()))
+
+          def show(tag):
+              for i, l in enumerate(lines):
+                  if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
+                      print(tag, 'line %d: %s' % (i + 1, l.rstrip()))
+
+          show('BEFORE')
           hit = False
           for i, l in enumerate(lines):
               if l.strip().startswith('AndroidBundleVersionCode:'):
-                  indent = l[:len(l) - len(l.lstrip())]
-                  lines[i] = indent + 'AndroidBundleVersionCode: 1\n'
+                  ind = l[:len(l) - len(l.lstrip())]
+                  lines[i] = ind + 'AndroidBundleVersionCode: 1\n'
                   hit = True
                   break
           if not hit:
@@ -305,19 +332,16 @@ jobs:
                       lines.insert(i + 1, '  AndroidBundleVersionCode: 1\n')
                       hit = True
                       break
-          if not hit:
-              raise SystemExit('ERROR: PlayerSettings block not found')
           for i, l in enumerate(lines):
               if l.strip().startswith('bundleVersion:'):
-                  v = l.split(':', 1)[1].strip()
-                  if v in ('', "''", '""'):
-                      indent = l[:len(l) - len(l.lstrip())]
-                      lines[i] = indent + 'bundleVersion: 1.0\n'
+                  val = l.split(':', 1)[1].strip()
+                  if not val or val in ('""', "''"):
+                      ind = l[:len(l) - len(l.lstrip())]
+                      lines[i] = ind + 'bundleVersion: 1.0\n'
+                  break
           open(p, 'w', encoding='utf-8').write(''.join(lines))
-          print('AFTER:')
-          for i, l in enumerate(lines):
-              if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
-                  print('  line %d: %s' % (i + 1, l.rstrip()))
+          show('AFTER')
+          print('VERSIONCODE PATCH DONE, AndroidBundleVersionCode hit =', hit)
           EOF
 
       - name: Scan and fix DLL module kind (CIL Linker guard)
@@ -879,12 +903,13 @@ jobs:
           cd /mnt/work
           rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
           set +e
-          echo "CMD: game-ci build proj/ExportedProject --target-platform Android --build-name SarahsHouse --builds-path build --versioning-strategy None --allow-dirty-build"
+          echo "CMD: game-ci build proj/ExportedProject --target-platform Android --build-name SarahsHouse --builds-path build --versioning-strategy None --androidVersionCode 1 --allow-dirty-build"
           ( game-ci build proj/ExportedProject \
               --target-platform Android \
               --build-name SarahsHouse \
               --builds-path build \
               --versioning-strategy None \
+              --androidVersionCode 1 \
               --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
           BG=$!
           (
@@ -940,6 +965,8 @@ jobs:
               except Exception as ex:
                   print('ERR', f, ex)
           PYEOF
+          echo "===== gradle version lines ====="
+          grep -nE "versionCode|versionName|EvalIssueException" build.log 2>/dev/null | head -20 || true
           echo "===== dmesg oom check ====="
           sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
           echo "===== apk guard ====="
