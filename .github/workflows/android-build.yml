@@ -590,6 +590,8 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
+              public const string BuildStamp = "SARAH-V35-STAMP-20261228";
+
               private IEnumerator Start()
               {
                   DontDestroyOnLoad(gameObject);
@@ -600,6 +602,7 @@ jobs:
                   yield return new WaitForSecondsRealtime(3f);
                   LogAll("t5");
                   Capture("diag_s0");
+                  CapturePixels("diag_r0");
                   int guard = 0;
                   while (guard < 2)
                   {
@@ -611,6 +614,7 @@ jobs:
                       yield return new WaitForSecondsRealtime(3f);
                       LogAll("afterLoad1");
                       Capture("diag_s1");
+                      CapturePixels("diag_r1");
                       guard++;
                   }
                   yield return new WaitForSecondsRealtime(3f);
@@ -626,6 +630,33 @@ jobs:
                       Debug.Log("[SarahDiag] screenshot -> " + p);
                   }
                   catch (System.Exception e) { Debug.Log("[SarahDiag] capture EX " + e); }
+              }
+
+              private void CapturePixels(string name)
+              {
+                  try { StartCoroutine(CapturePixelsCo(name)); }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPix EX " + e); }
+              }
+
+              private IEnumerator CapturePixelsCo(string name)
+              {
+                  yield return new WaitForEndOfFrame();
+                  Texture2D tex = null;
+                  try { tex = ScreenCapture.CaptureScreenshotAsTexture(); }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPixC tex EX " + e); }
+                  if (tex == null) { Debug.Log("[SarahDiag] CapPix " + name + " tex=null"); yield break; }
+                  try
+                  {
+                      byte[] png = tex.EncodeToPNG();
+                      string p = System.IO.Path.Combine(Application.persistentDataPath, name + ".png");
+                      System.IO.File.WriteAllBytes(p, png);
+                      Color c0 = tex.GetPixel(tex.width / 2, tex.height / 2);
+                      Color c1 = tex.GetPixel(tex.width / 4, tex.height / 4);
+                      Color c2 = tex.GetPixel(tex.width * 3 / 4, tex.height * 3 / 4);
+                      Debug.Log("[SarahDiag] CapPix " + name + " saved " + p + " bytes=" + png.Length + " size=" + tex.width + "x" + tex.height + " center=" + c0.ToString() + " q1=" + c1.ToString() + " q3=" + c2.ToString());
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPix save EX " + e); }
+                  Destroy(tex);
               }
 
               private void LogAll(string tag)
@@ -662,6 +693,20 @@ jobs:
                           for (int k = 0; k < crs.Length; k++) if (crs[k].gameObject.activeInHierarchy) act++;
                           sb.Append(" cr=").Append(crs.Length).Append("/").Append(act).Append("]");
                       }
+                      int compTotal = 0; int compMissing = 0;
+                      foreach (var root in sc.GetRootGameObjects())
+                      {
+                          foreach (var cc in root.GetComponentsInChildren<Component>(true)) { compTotal++; if (cc == null) compMissing++; }
+                      }
+                      sb.Append(" comps=").Append(compTotal).Append(" missing=").Append(compMissing);
+                      var cscaler = UnityEngine.Object.FindObjectOfType<UnityEngine.UI.CanvasScaler>();
+                      if (cscaler == null) sb.Append(" cscaler=null");
+                      else sb.Append(" cscaler=").Append(cscaler.uiScaleMode).Append("@").Append(cscaler.referenceResolution.x.ToString("F0")).Append("x").Append(cscaler.referenceResolution.y.ToString("F0"));
+                      sb.Append(" img=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Image>().Length);
+                      sb.Append(" utxt=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Text>().Length);
+                      sb.Append(" ttmp=").Append(UnityEngine.Object.FindObjectsOfType<TMPro.TMP_Text>().Length);
+                      sb.Append(" esN=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.EventSystem>().Length);
+                      sb.Append(" uiAsm=").Append(typeof(UnityEngine.UI.CanvasScaler).Assembly.FullName);
                       var es = EventSystem.current;
                       sb.Append(" es=").Append(es == null ? "null" : es.name);
                       sb.Append(" screen=").Append(Screen.width).Append("x").Append(Screen.height).Append(" ori=").Append(Screen.orientation.ToString());
@@ -682,6 +727,7 @@ jobs:
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
               private static void Boot()
               {
+                  Debug.Log("[SarahDiag] BUILD_STAMP=" + SarahDiagRunner.BuildStamp);
                   Debug.Log("[SarahDiag] AfterSceneLoad hook fired");
                   var go = new GameObject("SarahDiagRunner");
                   go.AddComponent<SarahDiagRunner>();
@@ -1408,6 +1454,42 @@ jobs:
           echo "--- plugins after swap ---"
           ls -l /mnt/work/proj/ExportedProject/Assets/Plugins/UnityEngine.UI.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.TextMeshPro.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.RenderPipelines.Core.Runtime.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.RenderPipelines.Universal.Runtime.dll
 
+      - name: v35 scan scene script refs (cheap diagnostics)
+        continue-on-error: true
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, glob, collections
+          P = '/mnt/work/proj/ExportedProject'
+          g2d = {}
+          for m in glob.glob(P + '/Assets/Plugins/*.dll.meta'):
+              g = None
+              for line in open(m, errors='ignore'):
+                  if line.startswith('guid:'):
+                      g = line.split(':', 1)[1].strip()
+                      break
+              if g:
+                  g2d[g] = os.path.basename(m)[:-9]
+          print('plugin meta guids:', len(g2d))
+          for want in ('73b285642068d1c8bf44f32bb84e03ce', 'ab57a9538f4798ea3e3076baee09d1af', 'd3e719b59ab71ba3f6b398058c866280', 'c88ab7b37c4f350242674d2efd621c19'):
+              print('  guid %s -> %s' % (want, g2d.get(want, '???')))
+          rx = re.compile(r'm_Script: \{fileID: (-?\d+), guid: ([0-9a-f]{32}), type: 3\}')
+          for sc in ('Disclamer', 'MainMenu', 'SampleScene'):
+              f = P + '/Assets/Scenes/' + sc + '.unity'
+              if not os.path.exists(f):
+                  print('no scene', f)
+                  continue
+              txt = open(f, errors='ignore').read()
+              ms = rx.findall(txt)
+              cnt = collections.Counter(ms)
+              print('=== %s: m_Script=%d distinct=%d zero=%d' % (sc, len(ms), len(cnt), txt.count('m_Script: {fileID: 0}')))
+              byd = collections.Counter()
+              for (fid, g), n in cnt.items():
+                  byd[g2d.get(g, '?' + g[:8])] += n
+              print('   by dll:', dict(byd.most_common(12)))
+              for (fid, g), n in cnt.most_common(10):
+                  print('   %12s %s %s x%d' % (fid, g[:12], g2d.get(g, '???'), n))
+          PYEOF
+
       - name: Restore Unity Library cache (IL2CPP ARM64)
         id: cache
         uses: actions/cache/restore@v4
@@ -1680,6 +1762,9 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
+          if strings /tmp/gm.dat | grep -q "SARAH-V35-STAMP"; then echo "V35_STAMP=OK (SARAH-V35-STAMP found in APK global-metadata.dat)"; else echo "V35_STAMP=MISSING"; fi
+          echo "--- apk md5 ---"
+          md5sum "$APK" || true
           echo "--- AndroidManifest orientation ---"
           unzip -p "$APK" AndroidManifest.xml > /tmp/am.bin
           ls -l /tmp/am.bin
