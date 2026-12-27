@@ -5,8 +5,40 @@ on: workflow_dispatch
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules /usr/local/aws-cli /usr/local/aws /opt/az /usr/lib/jvm /usr/share/sbt /usr/local/rustup /usr/local/cargo /home/runner/.cache /home/runner/.npm
+          sudo rm -rf /usr/local/go /usr/lib/R /usr/share/R /usr/local/share/kotlin /usr/share/kotlin /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/share/azure-cli /usr/local/share/pixi /opt/conda /usr/share/doc /usr/share/man /usr/share/locale /usr/local/share/nvm/.cache 2>/dev/null || true
+          sudo rm -rf /usr/lib/llvm-* /usr/share/llvm* /usr/lib/cmake /usr/share/cmake* /usr/lib/gcc /usr/libexec/gcc /usr/share/gcc* /usr/share/perl* /usr/share/nodejs /usr/share/tcltk /usr/share/emacs 2>/dev/null || true
+          sudo rm -rf /home/packer /home/linuxbrew /opt/pipx /opt/pipx_bin /opt/runner-cache /opt/actionarchivecache /opt/pipelinesagent-cache /opt/hca /opt/primer /opt/post-generation /usr/src /usr/include 2>/dev/null || true
+          sudo rm -rf /usr/lib/firefox /usr/lib/snapd /usr/lib/podman /usr/lib/postgresql /usr/local/aws-sam-cli /usr/local/n 2>/dev/null || true
+          docker system prune -af --volumes || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb 2>/dev/null || true
+          df -h
+
+      - name: Relocate Docker to /mnt
+        run: |
+          MNT_AVAIL=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+          echo "MNT_AVAIL_GB=${MNT_AVAIL:-none}"
+          if [ -n "$MNT_AVAIL" ] && [ "$MNT_AVAIL" -ge 30 ]; then
+            sudo mkdir -p /mnt/docker /mnt/tmp
+            sudo chown "$USER":"$USER" /mnt/tmp
+            sudo systemctl stop docker.socket docker.service || true
+            sudo rm -rf /var/lib/docker
+            sudo mkdir -p /etc/docker
+            echo '{"data-root":"/mnt/docker"}' | sudo tee /etc/docker/daemon.json >/dev/null
+            sudo systemctl start docker.service
+            sleep 3
+            if docker info --format 'DockerRootDir={{.DockerRootDir}}' | grep -q '/mnt/docker'; then
+              echo "RUNNER_TEMP=/mnt/tmp" >> "$GITHUB_ENV"
+              echo "OK: docker data-root moved to /mnt/docker"
+            fi
+          fi
+          df -h / /mnt 2>/dev/null || df -h
+
       - name: pull and probe
         run: |
           docker pull unityci/editor:ubuntu-2021.3.40f1-android-3
