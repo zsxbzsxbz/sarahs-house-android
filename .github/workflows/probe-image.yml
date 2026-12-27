@@ -1,0 +1,13 @@
+name: probe-image
+
+on: workflow_dispatch
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: pull and probe
+        run: |
+          docker pull unityci/editor:ubuntu-2021.3.40f1-android-3
+          docker run --rm --entrypoint bash unityci/editor:ubuntu-2021.3.40f1-android-3 -c 'B=/opt/unity/Editor/Data/Resources/PackageManager/BuiltInPackages; echo "=== BuiltInPackages ==="; ls "$B" | head -80; ls "$B" | wc -l; for p in com.unity.ugui com.unity.render-pipelines.universal com.unity.render-pipelines.core com.unity.textmeshpro com.unity.shadergraph com.unity.mathematics com.unity.burst com.unity.collections; do echo "-- $p"; grep -m1 version "$B/$p/package.json" 2>/dev/null || echo MISSING; done; echo "=== ugui ==="; ls "$B/com.unity.ugui" 2>/dev/null | head; ls "$B/com.unity.ugui/Runtime" 2>/dev/null | head; echo "=== urp ==="; ls "$B/com.unity.render-pipelines.universal" 2>/dev/null | head -30; echo "=== asmdef ==="; find "$B/com.unity.ugui" "$B/com.unity.render-pipelines.universal" "$B/com.unity.render-pipelines.core" "$B/com.unity.textmeshpro" -maxdepth 4 -name "*.asmdef" 2>/dev/null | head -30; echo "=== Tools ==="; ls /opt/unity/Editor/Data/Tools 2>/dev/null | head -20; echo "=== Roslyn ==="; ls /opt/unity/Editor/Data/Tools/Roslyn 2>/dev/null | head -20; echo "=== NetCoreRuntime ==="; ls /opt/unity/Editor/Data/NetCoreRuntime 2>/dev/null | head -10; echo "=== Managed/UnityEngine ==="; ls /opt/unity/Editor/Data/Managed/UnityEngine 2>/dev/null | head -40; echo "=== which ==="; which python3 dotnet || true'
