@@ -39,7 +39,21 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: pull and probe
+      - name: probe compiler and refs
         run: |
           docker pull unityci/editor:ubuntu-2021.3.40f1-android-3
-          docker run --rm --entrypoint bash unityci/editor:ubuntu-2021.3.40f1-android-3 -c 'B=/opt/unity/Editor/Data/Resources/PackageManager/BuiltInPackages; echo "=== BuiltInPackages ==="; ls "$B" | head -80; ls "$B" | wc -l; for p in com.unity.ugui com.unity.render-pipelines.universal com.unity.render-pipelines.core com.unity.textmeshpro com.unity.shadergraph com.unity.mathematics com.unity.burst com.unity.collections; do echo "-- $p"; grep -m1 version "$B/$p/package.json" 2>/dev/null || echo MISSING; done; echo "=== ugui ==="; ls "$B/com.unity.ugui" 2>/dev/null | head; ls "$B/com.unity.ugui/Runtime" 2>/dev/null | head; echo "=== urp ==="; ls "$B/com.unity.render-pipelines.universal" 2>/dev/null | head -30; echo "=== asmdef ==="; find "$B/com.unity.ugui" "$B/com.unity.render-pipelines.universal" "$B/com.unity.render-pipelines.core" "$B/com.unity.textmeshpro" -maxdepth 4 -name "*.asmdef" 2>/dev/null | head -30; echo "=== Tools ==="; ls /opt/unity/Editor/Data/Tools 2>/dev/null | head -20; echo "=== Roslyn ==="; ls /opt/unity/Editor/Data/Tools/Roslyn 2>/dev/null | head -20; echo "=== NetCoreRuntime ==="; ls /opt/unity/Editor/Data/NetCoreRuntime 2>/dev/null | head -10; echo "=== Managed/UnityEngine ==="; ls /opt/unity/Editor/Data/Managed/UnityEngine 2>/dev/null | head -40; echo "=== which ==="; which python3 dotnet || true'
+          docker run --rm --entrypoint bash unityci/editor:ubuntu-2021.3.40f1-android-3 -c 'D=/opt/unity/Editor/Data
+          echo "=== Data dirs ==="; ls $D | head -60
+          echo "=== DotNetSdkRoslyn ==="; ls $D/DotNetSdkRoslyn 2>/dev/null | head -30
+          echo "=== find csc ==="; find /opt/unity -maxdepth 8 -iname "csc*" 2>/dev/null | head -20
+          echo "=== find roslyn ==="; find /opt/unity -maxdepth 6 -type d -iname "*roslyn*" 2>/dev/null | head
+          echo "=== MonoBleedingEdge/bin ==="; ls $D/MonoBleedingEdge/bin 2>/dev/null | head -30
+          echo "=== UnityEngine dlls ==="; ls $D/Managed/UnityEngine/UnityEngine*.dll 2>/dev/null | wc -l; ls $D/Managed/UnityEngine/UnityEngine*.dll 2>/dev/null | head -40
+          echo "=== ugui asmdef ==="; cat $D/Resources/PackageManager/BuiltInPackages/com.unity.ugui/Runtime/UnityEngine.UI.asmdef
+          echo "=== urp runtime asmdef ==="; cat $D/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.universal/Runtime/Unity.RenderPipelines.Universal.Runtime.asmdef
+          echo "=== core runtime asmdef ==="; cat $D/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.core/Runtime/Unity.RenderPipelines.Core.Runtime.asmdef
+          echo "=== urp shaderlib asmdef ==="; cat $D/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.universal/ShaderLibrary/Unity.RenderPipelines.Universal.ShaderLibrary.asmdef
+          echo "=== netstandard ==="; ls $D/NetStandard/ref/2.1.0 2>/dev/null | head
+          echo "=== dotnet runtimes ==="; $D/NetCoreRuntime/dotnet --list-runtimes 2>&1 | head
+          echo "=== curl tmp ==="; curl -sI -m 20 https://packages.unity.com/com.unity.textmeshpro/-/com.unity.textmeshpro-3.0.6.tgz | head -5
+          echo "=== curl nuget ==="; curl -sI -m 20 https://api.nuget.org/v3/index.json | head -3'
