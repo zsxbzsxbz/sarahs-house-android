@@ -47,3 +47,4 @@ jobs:
           EOF
           docker pull unityci/editor:ubuntu-2021.3.40f1-android-3
           docker run --rm -v /tmp/probe.sh:/probe.sh unityci/editor:ubuntu-2021.3.40f1-android-3 bash /probe.sh 2>&1 | head -300
+          # reindex
