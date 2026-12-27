@@ -1261,6 +1261,35 @@ jobs:
           mods = sorted(glob.glob(MOD + '/UnityEngine*.dll'))
           print('engine modules:', len(mods), flush=True)
 
+          # ---- .NET Standard compat shims (mscorlib / System.* / netstandard shim) ----
+          shims = []
+          for ver in ('2.1.0', '2.0.0'):
+              base = U + '/NetStandard/compat/' + ver + '/shims'
+              if not os.path.isdir(base):
+                  print('shim base missing', base)
+                  continue
+              for sub in ('netfx', 'netstandard'):
+                  d0 = base + '/' + sub
+                  fs = sorted(glob.glob(d0 + '/*.dll'))
+                  print('SHIM', sub, len(fs), [os.path.basename(x) for x in fs][:5])
+                  shims += fs
+              break
+          print('shim total:', len(shims))
+          if not any(os.path.basename(x) == 'mscorlib.dll' for x in shims):
+              print('!! no mscorlib shim found')
+
+          # ---- all managed plugin dlls in exported project (for missing refs like Unity.Burst) ----
+          plug_dlls = []
+          for f in sorted(glob.glob(PLUG + '/*.dll')):
+              try:
+                  with open(f, 'rb') as fh:
+                      data = fh.read()
+                  if b'BSJB' in data:
+                      plug_dlls.append(f)
+              except Exception as e:
+                  print('read fail', f, e)
+          print('plugin managed dlls:', len(plug_dlls), 'of', len(glob.glob(PLUG + '/*.dll')))
+
           COMMON = [
               'UNITY_ANDROID', 'PLATFORM_ANDROID', 'ENABLE_IL2CPP',
               'UNITY_2021_3_40', 'UNITY_2021_3', 'UNITY_2021',
@@ -1291,7 +1320,17 @@ jobs:
               print('   versionDefines:', [d.get('define') for d in vd])
 
 
-          def compile_asm(name, src_dir, defs, unsafe, extra_refs):
+          def build_refs(self_name):
+              mp = {}
+              for f in plug_dlls:
+                  mp[os.path.basename(f)] = f
+              for f in sorted(glob.glob(OUT + '/*.dll')):
+                  mp[os.path.basename(f)] = f
+              mp.pop(self_name + '.dll', None)
+              return list(mp.values())
+
+
+          def compile_asm(name, src_dir, defs, unsafe):
               srcs = sorted(glob.glob(src_dir + '/**/*.cs', recursive=True))
               if not srcs:
                   print('--- SKIP (no .cs sources):', name, src_dir, flush=True)
@@ -1300,22 +1339,27 @@ jobs:
               rsp = '/tmp/' + name + '.rsp'
               L = ['-nologo', '-target:library', '-noconfig', '-nostdlib+', '-langversion:9.0', '-warn:0',
                    '-out:' + out, '-define:' + ';'.join(defs), '-r:' + NETSTD]
+              for s0 in shims:
+                  L.append('-r:' + s0)
               if unsafe:
                   L.append('-unsafe')
               for r in mods:
                   L.append('-r:' + r)
-              for r in extra_refs:
+              for r in build_refs(name):
                   L.append('-r:' + r)
               for s in srcs:
                   L.append('"' + s + '"')
               open(rsp, 'w').write('\n'.join(L))
               p = subprocess.run([DOTNET, CSC, '@' + rsp], capture_output=True, text=True, timeout=2400)
               ok = (p.returncode == 0 and os.path.exists(out))
-              print('=== csc %s rc=%d srcs=%d out=%d' % (
-                  name, p.returncode, len(srcs), os.path.getsize(out) if os.path.exists(out) else -1), flush=True)
+              print('=== csc %s rc=%d srcs=%d refs=%d out=%d' % (
+                  name, p.returncode, len(srcs), len(L), os.path.getsize(out) if os.path.exists(out) else -1), flush=True)
               if not ok:
-                  print((p.stdout or '')[-7000:])
-                  print((p.stderr or '')[-2000:])
+                  txt = (p.stdout or '') + '\n' + (p.stderr or '')
+                  errs = [ln for ln in txt.splitlines() if 'error CS' in ln]
+                  print('ERR_LINES=%d' % len(errs))
+                  print('\n'.join(errs[:80]))
+                  print((txt)[-3000:])
               return out if ok else False
 
 
@@ -1323,34 +1367,16 @@ jobs:
           dump_asmdef_refs('urp', B + '/com.unity.render-pipelines.universal/Runtime/Unity.RenderPipelines.Universal.Runtime.asmdef')
           dump_asmdef_refs('ugui', B + '/com.unity.ugui/Runtime/UnityEngine.UI.asmdef')
 
-          stub_burst = PLUG + '/Unity.Burst.dll'
-          stub_input = PLUG + '/Unity.InputSystem.dll'
-          print('stub exists: burst=%s input=%s' % (os.path.exists(stub_burst), os.path.exists(stub_input)))
-
           r = []
           r.append(compile_asm('Unity.RenderPipelines.Core.Runtime',
-                               B + '/com.unity.render-pipelines.core/Runtime', CORE_DEFS, True,
-                               [stub_burst, stub_input]))
-          core_dll = OUT + '/Unity.RenderPipelines.Core.Runtime.dll'
-          extra_urp = []
-          if os.path.exists(core_dll):
-              extra_urp.append(core_dll)
-          extra_urp += [stub_burst, stub_input]
-
+                               B + '/com.unity.render-pipelines.core/Runtime', CORE_DEFS, True))
           r.append(compile_asm('Unity.RenderPipeline.Universal.ShaderLibrary',
-                               B + '/com.unity.render-pipelines.universal/ShaderLibrary', URP_DEFS, False,
-                               [x for x in extra_urp if x]))
-          shader_dll = OUT + '/Unity.RenderPipeline.Universal.ShaderLibrary.dll'
-          if os.path.exists(shader_dll):
-              extra_urp.append(shader_dll)
-
+                               B + '/com.unity.render-pipelines.universal/ShaderLibrary', URP_DEFS, False))
           r.append(compile_asm('Unity.RenderPipelines.Universal.Runtime',
-                               B + '/com.unity.render-pipelines.universal/Runtime', URP_DEFS, True, extra_urp))
+                               B + '/com.unity.render-pipelines.universal/Runtime', URP_DEFS, True))
           r.append(compile_asm('UnityEngine.UI',
-                               B + '/com.unity.ugui/Runtime', UGUI_DEFS, False, []))
-          ui_dll = OUT + '/UnityEngine.UI.dll'
-          r.append(compile_asm('Unity.TextMeshPro', TMP + '/Scripts/Runtime', TMP_DEFS, False,
-                               [ui_dll] if os.path.exists(ui_dll) else []))
+                               B + '/com.unity.ugui/Runtime', UGUI_DEFS, False))
+          r.append(compile_asm('Unity.TextMeshPro', TMP + '/Scripts/Runtime', TMP_DEFS, False))
 
           print('==== RESULT ====')
           for x in r:
