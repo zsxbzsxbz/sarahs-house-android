@@ -82,7 +82,7 @@ jobs:
           fi
           df -h / /mnt 2>/dev/null || df -h
 
-      - name: Add swap (10G disk, NO zram - zram mem_limit starved Unity and OOM-killed it in v19)
+      - name: Add swap (v34 - up to 16G disk swap to survive Unity memory peak, NO zram)
         run: |
           free -h
           for f in $(swapon --show=NAME --noheadings 2>/dev/null || true); do
@@ -95,8 +95,8 @@ jobs:
           SWAP_DEV=/mnt/swapfile2
           DIR=/mnt
           AVAIL_GB=$(df --output=avail -BG "$DIR" | tail -1 | tr -dc '0-9')
-          SIZE_GB=$((AVAIL_GB - 5))
-          if [ "$SIZE_GB" -gt 10 ]; then SIZE_GB=10; fi
+          SIZE_GB=$((AVAIL_GB - 10))
+          if [ "$SIZE_GB" -gt 16 ]; then SIZE_GB=16; fi
           if [ "$SIZE_GB" -lt 2 ]; then SIZE_GB=2; fi
           echo "Creating ${SIZE_GB}G disk swap at ${SWAP_DEV} (avail ${AVAIL_GB}G on ${DIR})"
           sudo rm -f "$SWAP_DEV"
@@ -105,6 +105,7 @@ jobs:
           sudo mkswap "$SWAP_DEV"
           sudo swapon "$SWAP_DEV"
           sudo sysctl vm.swappiness=100 2>/dev/null || true
+          sudo sysctl vm.overcommit_memory=1 2>/dev/null || true
           free -h
           swapon --show
 
@@ -1459,6 +1460,9 @@ jobs:
           game-ci --version || true
           cd /mnt/work
           rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
+          sync || true
+          echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null 2>&1 || true
+          free -m || true
           set +e
           TICK=0
           ci_push() {
