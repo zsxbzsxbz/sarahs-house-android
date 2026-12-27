@@ -1,133 +1,1684 @@
-name: Inspect exported project (dlls / scripts / scenes)
+name: Build Android APK (GameCI)
 
 on:
   workflow_dispatch: {}
 
 permissions:
   actions: read
-  contents: read
+  contents: write
+
+env:
+  # 0 = IL2CPP (required for ARM64) | 1 = Mono (fast, ARMv7 only)
+  FORCE_MONO: "0"
 
 jobs:
-  inspect:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 360
 
     steps:
-      - name: Download exported project artifact
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost \
+            /usr/share/dotnet /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell \
+            /opt/microsoft /usr/local/share/chromium /usr/share/miniconda /usr/lib/mono \
+            /usr/lib/google-cloud-sdk /opt/google /usr/local/lib/node_modules \
+            /usr/local/aws-cli /usr/local/aws /opt/az /usr/lib/jvm /usr/share/sbt \
+            /usr/local/rustup /usr/local/cargo /home/runner/.cache /home/runner/.npm
+          # extra safe removals (nothing here is needed by a Docker-based Unity build)
+          sudo rm -rf /usr/local/go /usr/lib/R /usr/share/R /usr/local/share/kotlin /usr/share/kotlin \
+            /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/share/azure-cli \
+            /usr/local/share/pixi /opt/conda /usr/share/doc /usr/share/man /usr/share/locale \
+            /usr/local/share/nvm/.cache 2>/dev/null || true
+          # v23: host-only toolchains never used by a Docker-based Unity build (keep python3/git/docker/gh)
+          sudo rm -rf /usr/lib/llvm-* /usr/share/llvm* /usr/lib/cmake /usr/share/cmake* \
+            /usr/lib/gcc /usr/libexec/gcc /usr/share/gcc* /usr/share/perl* /usr/share/nodejs \
+            /usr/share/tcltk /usr/share/emacs 2>/dev/null || true
+          # v24: image leftovers confirmed by the run #28 disk audit (all unused at runtime): /home/packer 821M,
+          # /opt/runner-cache 746M, /opt/pipx 516M, /opt/actionarchivecache 277M, /opt/pipelinesagent-cache 209M,
+          # /home/linuxbrew 228M, /usr/include 190M, /usr/src 171M ...
+          sudo rm -rf /home/packer /home/linuxbrew /opt/pipx /opt/pipx_bin /opt/runner-cache \
+            /opt/actionarchivecache /opt/pipelinesagent-cache /opt/hca /opt/primer \
+            /opt/post-generation /usr/src /usr/include 2>/dev/null || true
+          # v27 added: firefox/snapd/podman/postgresql/kernel modules/aws-sam-cli/n
+          # v28: NEVER delete /usr/lib/modules! v27 did, and docker run failed with
+          #      "failed to add the host <=> sandbox pair interfaces: operation not supported" (modprobe veth broke)
+          sudo rm -rf /usr/lib/firefox /usr/lib/snapd /usr/lib/podman /usr/lib/postgresql \
+            /usr/local/aws-sam-cli /usr/local/n 2>/dev/null || true
+          docker system prune -af --volumes || true
+          docker builder prune -af || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb 2>/dev/null || true
+          echo "--- after free: top dirs ---"
+          sudo du -xsh /usr /opt /var /home /usr/local 2>/dev/null | sort -h | tail -10 || true
+          df -h
+
+      - name: Relocate Docker to /mnt if available
+        run: |
+          df -h
+          MNT_AVAIL=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+          echo "MNT_AVAIL_GB=${MNT_AVAIL:-none}"
+          if [ -n "$MNT_AVAIL" ] && [ "$MNT_AVAIL" -ge 30 ]; then
+            sudo mkdir -p /mnt/docker /mnt/tmp
+            sudo chown "$USER":"$USER" /mnt/tmp
+            sudo systemctl stop docker.socket docker.service || true
+            sudo rm -rf /var/lib/docker
+            sudo mkdir -p /etc/docker
+            echo '{"data-root":"/mnt/docker"}' | sudo tee /etc/docker/daemon.json >/dev/null
+            sudo systemctl start docker.service
+            sleep 3
+            if docker info --format 'DockerRootDir={{.DockerRootDir}}' | grep -q '/mnt/docker'; then
+              echo "RUNNER_TEMP=/mnt/tmp" >> "$GITHUB_ENV"
+              echo "DOCKER_ON_MNT=1" >> "$GITHUB_ENV"
+              echo "OK: docker data-root moved to /mnt/docker"
+            else
+              echo "WARN: docker not on /mnt, reverting"
+              sudo systemctl stop docker.socket docker.service || true
+              echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+              sudo systemctl start docker.service
+            fi
+          else
+            echo "SKIP: /mnt missing or < 30GB free; stay on root disk"
+          fi
+          df -h / /mnt 2>/dev/null || df -h
+
+      - name: Add swap (10G disk, NO zram - zram mem_limit starved Unity and OOM-killed it in v19)
+        run: |
+          free -h
+          for f in $(swapon --show=NAME --noheadings 2>/dev/null || true); do
+            if [ -f "$f" ]; then
+              sudo swapoff "$f" 2>/dev/null || true
+              sudo rm -f "$f" 2>/dev/null || true
+            fi
+          done
+          sudo swapoff /dev/zram0 2>/dev/null || true
+          SWAP_DEV=/mnt/swapfile2
+          DIR=/mnt
+          AVAIL_GB=$(df --output=avail -BG "$DIR" | tail -1 | tr -dc '0-9')
+          SIZE_GB=$((AVAIL_GB - 5))
+          if [ "$SIZE_GB" -gt 10 ]; then SIZE_GB=10; fi
+          if [ "$SIZE_GB" -lt 2 ]; then SIZE_GB=2; fi
+          echo "Creating ${SIZE_GB}G disk swap at ${SWAP_DEV} (avail ${AVAIL_GB}G on ${DIR})"
+          sudo rm -f "$SWAP_DEV"
+          sudo fallocate -l "${SIZE_GB}G" "$SWAP_DEV" || sudo dd if=/dev/zero of="$SWAP_DEV" bs=1M count=$((SIZE_GB * 1024)) status=none
+          sudo chmod 600 "$SWAP_DEV"
+          sudo mkswap "$SWAP_DEV"
+          sudo swapon "$SWAP_DEV"
+          sudo sysctl vm.swappiness=100 2>/dev/null || true
+          free -h
+          swapon --show
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and unzip exported project
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p work && cd work
+          sudo mkdir -p /mnt/work && sudo chown "$USER":"$USER" /mnt/work
+          cd /mnt/work
           RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
           echo "RUN_ID=$RUN_ID"
+          echo "EXPORT_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
-          ls -la dl
           mkdir -p proj
-          unzip -q dl/UnityProject.zip -d proj
-          echo "=== proj top ==="
-          ls -la proj
-          ls -d proj/*/ | head
+          unzip -q dl/UnityProject.zip 'ExportedProject/*' -d proj
+          rm -rf dl
+          du -sh proj/ExportedProject
+          cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
+          df -h / /mnt 2>/dev/null || df -h
 
-      - name: Report structure, plugins, manifest, scenes
+      - name: Install GameCI CLI (pinned v0.1.86, authenticated, with direct-download fallback)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cd work/proj
-          P=$(find . -maxdepth 3 -type d -name ExportedProject | head -1)
-          echo "P=$P"
-          echo "===== ProjectSettings/ProjectVersion ====="
-          cat "$P/ProjectSettings/ProjectVersion.txt" 2>/dev/null || true
-          echo "===== Packages/manifest.json ====="
-          cat "$P/Packages/manifest.json" 2>/dev/null | head -120 || true
-          echo "===== Assets top dirs ====="
-          ls -la "$P/Assets" | head -60
-          echo "===== Assets/Plugins sizes (top 40) ====="
-          ls -laS "$P/Assets/Plugins" 2>/dev/null | head -45
-          echo "===== UnityEngine.UI.dll / URP dll exact size ====="
-          stat -c '%s %n' "$P/Assets/Plugins/UnityEngine.UI.dll" "$P/Assets/Plugins/Unity.TextMeshPro.dll" "$P/Assets/Plugins/Unity.RenderPipelines.Universal.Runtime.dll" "$P/Assets/Plugins/Unity.RenderPipelines.Core.Runtime.dll" "$P/Assets/Plugins/Unity.RenderPipeline.Universal.ShaderLibrary.dll" "$P/Assets/Plugins/__Generated.dll" 2>/dev/null || true
-          echo "===== unity scenes ====="
-          find "$P/Assets" -maxdepth 3 -name "*.unity" | head -30
-          echo "===== sample m_Script lines from first scene ====="
-          S=$(find "$P/Assets" -maxdepth 3 -name "*.unity" | head -1)
-          echo "S=$S"
-          grep -m 12 "m_Script:" "$S" || true
-          echo "===== grep guid for CanvasScaler/EventSystem refs ====="
-          grep -c "m_Script:" "$S" || true
+          set -uo pipefail
+          BIN_DIR="$HOME/.game-ci/bin"
+          INSTALLER=/tmp/game-ci-install.sh
+          echo "== fetch installer script =="
+          curl -fsSL --retry 4 --retry-delay 3 https://raw.githubusercontent.com/game-ci/cli/main/install.sh -o "$INSTALLER"
+          echo "== try pinned v0.1.86 (skips anonymous api.github.com/releases/latest -> immune to runner-IP 403 rate limit) =="
+          if GAME_CI_VERSION=v0.1.86 GAME_CI_INSTALL="$BIN_DIR" sh "$INSTALLER"; then
+            echo "pinned installer OK"
+          else
+            echo "WARN: pinned installer failed; retry latest with authenticated GitHub API token"
+            GAME_CI_INSTALL="$BIN_DIR" sh "$INSTALLER" || true
+          fi
+          echo "== fallback: direct release tarball download (v0.1.86, linux-x64) =="
+          if [ ! -x "$BIN_DIR/game-ci" ]; then
+            mkdir -p "$BIN_DIR"
+            curl -fsSL --retry 4 --retry-delay 3 \
+              https://github.com/game-ci/cli/releases/download/v0.1.86/game-ci-linux-x64.tar.gz \
+              | tar -xz -C "$BIN_DIR"
+            chmod 755 "$BIN_DIR/game-ci"
+          fi
+          test -x "$BIN_DIR/game-ci"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="$BIN_DIR:$PATH"
+          ls -la "$BIN_DIR"
+          game-ci --version || true
 
-      - name: Check DLL method bodies (dummy or real)
+      - name: Check Unity secrets
+        env:
+          RAW_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          RAW_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
         run: |
-          pip install --quiet dnfile || pip3 install --quiet dnfile
-          cd work/proj
-          P=$(find . -maxdepth 3 -type d -name ExportedProject | head -1)
-          python3 - "$P" <<'PYEOF'
-          import sys, os, collections
-          try:
-              import dnfile
-          except Exception as e:
-              print("dnfile import fail:", e); sys.exit(0)
+          python3 - <<'EOF'
+          import os
+          e = os.environ.get('RAW_EMAIL', '')
+          p = os.environ.get('RAW_PASSWORD', '')
+          def report(name, v):
+              print(name, '| length =', len(v), '| edge_space =', v != v.strip(), '| has_newline =', ('\n' in v) or ('\r' in v), '| non_ascii =', any(ord(c) > 126 for c in v))
+          report('UNITY_EMAIL', e)
+          report('UNITY_PASSWORD', p)
+          e2 = e.strip()
+          p2 = ''.join(p.split())
+          print('email_is_expected =', e2 == '15864655377@163.com')
+          print('password_after_clean_length =', len(p2))
+          print('password_is_ascii_letters_digits =', p2.isascii() and p2.isalnum())
+          if not e2 or not p2:
+              raise SystemExit('ERROR: UNITY_EMAIL or UNITY_PASSWORD secret is empty')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
+              f.write('UNITY_EMAIL=' + e2 + '\n')
+              f.write('UNITY_PASSWORD=' + p2 + '\n')
+          EOF
 
-          def body_size(dn, rva):
-              off = dn.get_offset_from_rva(rva)
-              b = dn.__data__
-              h = b[off]
-              if (h & 3) == 2:
-                  return (h >> 2) & 0x3f
-              return int.from_bytes(b[off+4:off+8], 'little')
+      - name: Patch ClothingOverlapTestFeature.cs
+        run: |
+          python3 - <<'EOF'
+          import os
+          p = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/AuntsHouse/Rendering/ClothingOverlapTestFeature.cs'
+          if not os.path.exists(p):
+              print('PATCH: file not found:', p)
+              raise SystemExit(0)
+          s = open(p, encoding='utf-8-sig').read()
+          lines = s.splitlines(keepends=True)
+          print('--- original lines 115-140 ---')
+          for i in range(114, min(140, len(lines))):
+              print('%d: %s' % (i + 1, lines[i]), end='')
+          idx = None
+          for i, l in enumerate(lines):
+              if 'OnCameraPreCull' in l:
+                  idx = i
+                  break
+          if idx is None:
+              print('PATCH: no OnCameraPreCull found, skip')
+          else:
+              start = idx
+              j = idx - 1
+              while j >= 0 and lines[j].strip().startswith('['):
+                  start = j
+                  j -= 1
+              k = idx
+              while k < len(lines) and '{' not in lines[k]:
+                  k += 1
+              depth = 0
+              end = k
+              for m in range(k, len(lines)):
+                  depth += lines[m].count('{') - lines[m].count('}')
+                  end = m
+                  if depth <= 0:
+                      break
+              open(p, 'w', encoding='utf-8-sig').write(''.join(lines[:start] + lines[end + 1:]))
+              print('PATCH: removed lines %d-%d (OnCameraPreCull override)' % (start + 1, end + 1))
+          print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
+          EOF
 
-          P = sys.argv[1]
-          plugs = os.path.join(P, 'Assets', 'Plugins')
-          names = ['UnityEngine.UI.dll', 'Unity.TextMeshPro.dll', 'Unity.RenderPipelines.Universal.Runtime.dll',
-                   'Unity.RenderPipelines.Core.Runtime.dll', 'Unity.RenderPipeline.Universal.ShaderLibrary.dll',
-                   'DOTween.dll', 'Cinemachine.dll', 'Unity.InputSystem.dll', '__Generated.dll']
-          for n in names:
-              f = os.path.join(plugs, n)
-              if not os.path.exists(f):
-                  print('MISSING', n); continue
-              try:
-                  dn = dnfile.dnPE(f)
-                  md = dn.net.mdtables
-                  rows = md.MethodDef.rows
-                  sizes = [body_size(dn, r.Rva) for r in rows if getattr(r, 'Rva', 0)]
-                  small = sum(1 for x in sizes if x <= 4)
-                  print('DLL %s size=%d types=%d methods=%d withbody=%d stub_le4=%d' % (
-                      n, os.path.getsize(f), len(md.TypeDef.rows), len(rows), len(sizes), small))
-              except Exception as e:
-                  print('ERR', n, repr(e))
-          print('===== probe key types =====')
-          for n, tnames in [('UnityEngine.UI.dll', ['CanvasScaler', 'EventSystem', 'Image', 'Button']),
-                            ('Unity.RenderPipelines.Universal.Runtime.dll', ['UniversalRenderPipeline', 'UniversalRenderer']),
-                            ('Unity.TextMeshPro.dll', ['TextMeshProUGUI'])]:
-              f = os.path.join(plugs, n)
-              if not os.path.exists(f): continue
-              try:
-                  dn = dnfile.dnPE(f)
-                  md = dn.net.mdtables
-                  for r in md.TypeDef.rows:
-                      tn = str(getattr(r, 'TypeName', ''))
-                      if tn in tnames:
-                          rows = list(r.MethodList)
-                          szs = [body_size(dn, mr.row.Rva) for mr in rows if getattr(mr.row, 'Rva', 0)]
-                          print('TYPE %s :: %s methods=%d stubs_le4=%d' % (n, tn, len(rows), sum(1 for x in szs if x <= 4)))
-                          for mr in rows[:4]:
-                              print('    ', mr.row.Name, 'bodysize=', body_size(dn, mr.row.Rva) if mr.row.Rva else 0)
-              except Exception as e:
-                  print('ERR probe', n, repr(e))
+      - name: Inject device bootstrap (v29 fix 60Hz-vsync vs 120Hz-refresh mismatch)
+        run: |
+          D=/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp
+          ls -d "$D"
+          cat > "$D/DeviceBootstrap.cs" <<'EOF'
+          using UnityEngine;
+
+          public static class DeviceBootstrap
+          {
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSplashScreen)]
+              private static void Init()
+              {
+                  QualitySettings.vSyncCount = 0;
+                  Application.targetFrameRate = 120;
+                  Debug.Log("[DeviceBootstrap] applied: targetFrameRate=" + Application.targetFrameRate + " vSyncCount=" + QualitySettings.vSyncCount);
+              }
+          }
+          EOF
+          echo "--- DeviceBootstrap.cs ---"
+          cat "$D/DeviceBootstrap.cs"
+
+      - name: Patch DisclamerMenu.cs bootstrap fallback (v30)
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+          p = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/DisclamerMenu.cs'
+          print('PATCH v30 target:', p, 'exists=', os.path.exists(p))
+          if not os.path.exists(p):
+              raise SystemExit('ERROR: DisclamerMenu.cs not found')
+          s = open(p, encoding='utf-8-sig').read()
+          print('--- before: head ---')
+          print(s[:1200])
+          changed = False
+          if 'SarahBootstrapHelper' in s:
+              print('PATCH v30: already patched, skip')
+          else:
+              m = re.search(r'void\s+Awake\s*\(\s*\)\s*\{', s)
+              if m:
+                  ins = ('\n        UnityEngine.QualitySettings.vSyncCount = 0;\n'
+                         '        UnityEngine.Application.targetFrameRate = 120;\n'
+                         '        UnityEngine.Debug.Log("[SarahBootstrap] Awake applied targetFrameRate=" + UnityEngine.Application.targetFrameRate);\n')
+                  s = s[:m.end()] + ins + s[m.end():]
+                  print('PATCH v30: Awake injected at char', m.end())
+              else:
+                  print('PATCH v30: WARN Awake pattern not found; helper class only')
+              s += '\npublic static class SarahBootstrapHelper\n{\n    [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.BeforeSplashScreen)]\n    private static void Apply()\n    {\n        UnityEngine.QualitySettings.vSyncCount = 0;\n        UnityEngine.Application.targetFrameRate = 120;\n        UnityEngine.Debug.Log("[SarahBootstrap] RuntimeInit applied targetFrameRate=" + UnityEngine.Application.targetFrameRate);\n    }\n}\n'
+              open(p, 'w', encoding='utf-8-sig').write(s)
+              changed = True
+          print('PATCH v30: changed =', changed)
+          print('--- after: tail ---')
+          print(s[-1400:])
+          print('PATCH v30: has SarahBootstrapHelper =', 'SarahBootstrapHelper' in s)
+          print('PATCH v30: has Awake injection =', '[SarahBootstrap] Awake applied' in s)
           PYEOF
 
-      - name: Which scripts reference which (assembly name map)
+      - name: Set Android scripting backend from FORCE_MONO
+        env:
+          FORCE_MONO: ${{ env.FORCE_MONO }}
         run: |
-          cd work/proj
-          P=$(find . -maxdepth 3 -type d -name ExportedProject | head -1)
-          echo "===== Assets/Scripts dirs ====="
-          ls -la "$P/Assets/Scripts" 2>/dev/null | head -40
-          echo "===== meta guid of plugins dll ====="
-          grep -m2 "^guid:" "$P/Assets/Plugins/UnityEngine.UI.dll.meta" 2>/dev/null || true
-          grep -m2 "^guid:" "$P/Assets/Plugins/Unity.RenderPipelines.Universal.Runtime.dll.meta" 2>/dev/null || true
-          echo "===== search scene for that guid ====="
-          G=$(grep -m1 "^guid:" "$P/Assets/Plugins/UnityEngine.UI.dll.meta" 2>/dev/null | awk '{print $2}')
-          echo "G=$G"
-          S=$(find "$P/Assets" -maxdepth 3 -name "*.unity" | head -1)
-          grep -c "$G" "$S" 2>/dev/null || true
-          grep -m3 "$G" "$S" 2>/dev/null || true
-          echo "===== EditorBuildSettings scenes ====="
-          cat "$P/ProjectSettings/EditorBuildSettings.asset" 2>/dev/null | head -40 || true
-          echo "===== done ====="
+          python3 - <<'EOF'
+          import os
+          val = '0' if os.environ.get('FORCE_MONO') == '1' else '1'
+          label = 'Mono (ARMv7 only)' if val == '0' else 'IL2CPP (ARM64)'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
 
+          def show(tag):
+              lines = s.splitlines()
+              for i, l in enumerate(lines):
+                  if l.strip().startswith('scriptingBackend'):
+                      print(tag, 'scriptingBackend block:')
+                      for x in lines[i:i + 8]:
+                          print('   ', x)
+                      return
+              print(tag, 'scriptingBackend: (not found)')
+
+          show('BEFORE')
+
+          lines = s.splitlines(keepends=True)
+          idx = None
+          for i, l in enumerate(lines):
+              if l.strip().startswith('scriptingBackend:'):
+                  idx = i
+                  break
+          if idx is None:
+              raise SystemExit('ERROR: scriptingBackend not found in ProjectSettings.asset')
+
+          header = lines[idx]
+          base_indent = header[:len(header) - len(header.lstrip())]
+          child_indent = base_indent + '  '
+          if '{}' in header:
+              header = header.replace('{}', '').rstrip() + '\n'
+
+          j = idx + 1
+          while j < len(lines):
+              t = lines[j]
+              if t.strip() == '':
+                  j += 1
+                  continue
+              if len(t) - len(t.lstrip()) <= len(base_indent):
+                  break
+              j += 1
+
+          block = lines[idx + 1:j]
+          new_block = []
+          found = False
+          for b in block:
+              if b.strip().startswith('Android:'):
+                  new_block.append(child_indent + 'Android: ' + val + '\n')
+                  found = True
+              else:
+                  new_block.append(b)
+          if not found:
+              new_block.append(child_indent + 'Android: ' + val + '\n')
+
+          lines[idx] = header
+          lines[idx + 1:j] = new_block
+          s = ''.join(lines)
+          open(p, 'w', encoding='utf-8').write(s)
+          show('AFTER')
+          print('SCRIPTING BACKEND SET: ' + val + ' = ' + label)
+          EOF
+
+      - name: Set Android target architecture from FORCE_MONO
+        env:
+          FORCE_MONO: ${{ env.FORCE_MONO }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          val = '1' if os.environ.get('FORCE_MONO') == '1' else '2'
+          label = '1 = ARMv7 only (Mono)' if val == '1' else '2 = ARM64 only (IL2CPP)'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          print('BEFORE:')
+          for i, l in enumerate(lines):
+              if 'AndroidTargetArchitectures' in l:
+                  print('  line %d: %s' % (i + 1, l.rstrip()))
+          hit = False
+          for i, l in enumerate(lines):
+              if l.strip().startswith('AndroidTargetArchitectures:'):
+                  indent = l[:len(l) - len(l.lstrip())]
+                  lines[i] = indent + 'AndroidTargetArchitectures: ' + val + '\n'
+                  hit = True
+                  break
+          if not hit:
+              for i, l in enumerate(lines):
+                  if l.strip() == 'PlayerSettings:':
+                      lines.insert(i + 1, '  AndroidTargetArchitectures: ' + val + '\n')
+                      hit = True
+                      break
+          if not hit:
+              raise SystemExit('ERROR: PlayerSettings block not found')
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          for i, l in enumerate(lines):
+              if 'AndroidTargetArchitectures' in l:
+                  print('AFTER line %d: %s' % (i + 1, l.rstrip()))
+          print('TARGET ARCH SET: ' + label)
+          EOF
+
+      - name: Ensure Android versionCode and bundleVersion in ProjectSettings
+        run: |
+          python3 - <<'EOF'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+
+          def show(tag):
+              for i, l in enumerate(lines):
+                  if 'AndroidBundleVersionCode' in l or l.strip().startswith('bundleVersion:'):
+                      print(tag, 'line %d: %s' % (i + 1, l.rstrip()))
+
+          show('BEFORE')
+          hit = False
+          for i, l in enumerate(lines):
+              if l.strip().startswith('AndroidBundleVersionCode:'):
+                  ind = l[:len(l) - len(l.lstrip())]
+                  lines[i] = ind + 'AndroidBundleVersionCode: 1\n'
+                  hit = True
+                  break
+          if not hit:
+              for i, l in enumerate(lines):
+                  if l.strip() == 'PlayerSettings:':
+                      lines.insert(i + 1, '  AndroidBundleVersionCode: 1\n')
+                      hit = True
+                      break
+          for i, l in enumerate(lines):
+              if l.strip().startswith('bundleVersion:'):
+                  val = l.split(':', 1)[1].strip()
+                  if not val or val in ('""', "''"):
+                      ind = l[:len(l) - len(l.lstrip())]
+                      lines[i] = ind + 'bundleVersion: 1.0\n'
+                  break
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          show('AFTER')
+          print('VERSIONCODE PATCH DONE, AndroidBundleVersionCode hit =', hit)
+          EOF
+
+      - name: Lock screen orientation to landscape (v31)
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          print('--- BEFORE orientation lines ---')
+          for i, l in enumerate(lines):
+              if ('Orientation' in l) or ('Autorotate' in l) or ('OSAutorotation' in l):
+                  print('  %d: %s' % (i + 1, l.rstrip()))
+          want = [('defaultInterfaceOrientation', '4'),
+                  ('allowedAutorotateToPortrait', '0'),
+                  ('allowedAutorotateToPortraitUpsideDown', '0'),
+                  ('allowedAutorotateToLandscapeRight', '1'),
+                  ('allowedAutorotateToLandscapeLeft', '1')]
+          for key, val in want:
+              hit = False
+              for i, l in enumerate(lines):
+                  if l.strip().startswith(key + ':'):
+                      ind = l[:len(l) - len(l.lstrip())]
+                      lines[i] = ind + key + ': ' + val + '\n'
+                      hit = True
+                      break
+              if not hit:
+                  for i, l in enumerate(lines):
+                      if l.strip() == 'PlayerSettings:':
+                          lines.insert(i + 1, '  ' + key + ': ' + val + '\n')
+                          hit = True
+                          break
+              print('ORIENT SET %s=%s hit=%s' % (key, val, hit))
+          open(p, 'w', encoding='utf-8').write(''.join(lines))
+          print('--- AFTER orientation lines ---')
+          for i, l in enumerate(lines):
+              if ('Orientation' in l) or ('Autorotate' in l) or ('OSAutorotation' in l):
+                  print('  %d: %s' % (i + 1, l.rstrip()))
+
+          q = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/DisclamerMenu.cs'
+          cs = open(q, encoding='utf-8-sig').read()
+          if 'SarahOrientationHelper' not in cs:
+              cs += '\npublic static class SarahOrientationHelper\n{\n    [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.BeforeSplashScreen)]\n    private static void Apply()\n    {\n        UnityEngine.Screen.autorotateToPortrait = false;\n        UnityEngine.Screen.autorotateToPortraitUpsideDown = false;\n        UnityEngine.Screen.autorotateToLandscapeLeft = true;\n        UnityEngine.Screen.autorotateToLandscapeRight = true;\n        UnityEngine.Screen.orientation = UnityEngine.ScreenOrientation.AutoRotation;\n        UnityEngine.Debug.Log("[SarahBootstrap] orientation lock: AutoRotation landscape only");\n    }\n}\n'
+              open(q, 'w', encoding='utf-8-sig').write(cs)
+              print('ORIENT: appended SarahOrientationHelper to DisclamerMenu.cs')
+          else:
+              print('ORIENT: SarahOrientationHelper already present')
+          print('ORIENT: has SarahOrientationHelper =', 'SarahOrientationHelper' in cs)
+          PYEOF
+
+      - name: Force OpenGLES3 graphics API for Android (v32)
+        run: |
+          python3 - <<'PYEOF'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          idx = None
+          for i, l in enumerate(lines):
+              if l.strip().startswith('m_BuildTargetGraphicsAPIs:'):
+                  idx = i
+                  break
+          print('--- BEFORE m_BuildTargetGraphicsAPIs (idx=%s) ---' % idx)
+          if idx is not None:
+              for x in lines[idx:idx + 16]:
+                  print('   ', x.rstrip())
+          else:
+              print('    (block not found - will append)')
+
+          def block_end(ls, start):
+              base = len(ls[start]) - len(ls[start].lstrip())
+              j = start + 1
+              while j < len(ls):
+                  t = ls[j]
+                  st = t.strip()
+                  if st == '':
+                      j += 1
+                      continue
+                  ind = len(t) - len(t.lstrip())
+                  if st.startswith('-') or ind > base:
+                      j += 1
+                      continue
+                  break
+              return j
+
+          if idx is None:
+              if not s.endswith('\n'):
+                  s += '\n'
+              s += '  m_BuildTargetGraphicsAPIs:\n  - m_BuildTarget: AndroidPlayer\n    m_APIs: 0b000000\n    m_Automatic: 0\n'
+              open(p, 'w', encoding='utf-8').write(s)
+              print('GLES: block missing, appended AndroidPlayer GLES3-only entry')
+          else:
+              j = block_end(lines, idx)
+              a_start = None
+              for k in range(idx + 1, j):
+                  if 'm_BuildTarget:' in lines[k] and 'AndroidPlayer' in lines[k]:
+                      a_start = k
+                      break
+              if a_start is None:
+                  entry_ind = None
+                  for t in lines[idx + 1:j]:
+                      if t.strip().startswith('-'):
+                          entry_ind = t[:t.index('-')]
+                          break
+                  if entry_ind is None:
+                      entry_ind = lines[idx][:len(lines[idx]) - len(lines[idx].lstrip())]
+                  sub = entry_ind + '  '
+                  new = [entry_ind + '- m_BuildTarget: AndroidPlayer\n',
+                         sub + 'm_APIs: 0b000000\n',
+                         sub + 'm_Automatic: 0\n']
+                  lines[idx + 1:idx + 1] = new
+                  print('GLES: inserted new AndroidPlayer entry after header (entry_ind=%r)' % entry_ind)
+              else:
+                  entry_ind = lines[a_start][:lines[a_start].index('-')]
+                  sub = entry_ind + '  '
+                  a_end = j
+                  for k in range(a_start + 1, j):
+                      if lines[k].strip().startswith('-') and (len(lines[k]) - len(lines[k].lstrip())) == len(entry_ind):
+                          a_end = k
+                          break
+                  has_apis = False
+                  has_auto = False
+                  for k in range(a_start, a_end):
+                      t = lines[k]
+                      if t.strip().startswith('m_APIs:'):
+                          ind = t[:len(t) - len(t.lstrip())]
+                          lines[k] = ind + 'm_APIs: 0b000000\n'
+                          has_apis = True
+                      elif t.strip().startswith('m_Automatic:'):
+                          ind = t[:len(t) - len(t.lstrip())]
+                          lines[k] = ind + 'm_Automatic: 0\n'
+                          has_auto = True
+                  if not has_auto:
+                      lines.insert(a_start + 1, sub + 'm_Automatic: 0\n')
+                  if not has_apis:
+                      lines.insert(a_start + 1, sub + 'm_APIs: 0b000000\n')
+                  print('GLES: patched existing AndroidPlayer entry at line %d (has_apis=%s has_auto=%s)' % (a_start + 1, has_apis, has_auto))
+              open(p, 'w', encoding='utf-8').write(''.join(lines))
+
+          s2 = open(p, encoding='utf-8').read()
+          lines2 = s2.splitlines(keepends=True)
+          idx2 = None
+          for i, l in enumerate(lines2):
+              if l.strip().startswith('m_BuildTargetGraphicsAPIs:'):
+                  idx2 = i
+                  break
+          print('--- AFTER m_BuildTargetGraphicsAPIs ---')
+          for x in lines2[idx2:idx2 + 16]:
+              print('   ', x.rstrip())
+          seg = ''.join(lines2[idx2:idx2 + 24])
+          assert 'AndroidPlayer' in seg, 'GLES patch failed: AndroidPlayer missing'
+          assert '0b000000' in seg, 'GLES patch failed: 0b000000 missing'
+          assert 'm_Automatic: 0' in seg, 'GLES patch failed: m_Automatic 0 missing'
+          print('GLES_PATCH=OK: AndroidPlayer APIs=0b000000 (OpenGLES3), automatic=0')
+          PYEOF
+
+      - name: Add Sarah runtime diagnostics runner (v32)
+        run: |
+          D=/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp
+          ls -d "$D"
+          cat > "$D/SarahDiag.cs" <<'EOF'
+          using UnityEngine;
+          using UnityEngine.SceneManagement;
+          using UnityEngine.Rendering;
+          using UnityEngine.EventSystems;
+          using System.Collections;
+          using System.Text;
+
+          public class SarahDiagRunner : MonoBehaviour
+          {
+              private IEnumerator Start()
+              {
+                  DontDestroyOnLoad(gameObject);
+                  yield return null;
+                  LogAll("t0");
+                  yield return new WaitForSecondsRealtime(2f);
+                  LogAll("t2");
+                  yield return new WaitForSecondsRealtime(3f);
+                  LogAll("t5");
+                  Capture("diag_s0");
+                  int guard = 0;
+                  while (guard < 2)
+                  {
+                      var sc = SceneManager.GetActiveScene();
+                      if (sc.buildIndex != 0) break;
+                      Debug.Log("[SarahDiag] forcing LoadScene(1) from " + sc.name + "#" + sc.buildIndex);
+                      try { SceneManager.LoadScene(1); }
+                      catch (System.Exception e) { Debug.Log("[SarahDiag] LoadScene(1) EX " + e); }
+                      yield return new WaitForSecondsRealtime(3f);
+                      LogAll("afterLoad1");
+                      Capture("diag_s1");
+                      guard++;
+                  }
+                  yield return new WaitForSecondsRealtime(3f);
+                  LogAll("t10");
+              }
+
+              private void Capture(string name)
+              {
+                  try
+                  {
+                      string p = System.IO.Path.Combine(Application.persistentDataPath, name + ".png");
+                      ScreenCapture.CaptureScreenshot(name + ".png");
+                      Debug.Log("[SarahDiag] screenshot -> " + p);
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] capture EX " + e); }
+              }
+
+              private void LogAll(string tag)
+              {
+                  try
+                  {
+                      var sb = new StringBuilder();
+                      sb.Append("[SarahDiag] ").Append(tag);
+                      var sc = SceneManager.GetActiveScene();
+                      sb.Append(" scene=").Append(sc.name).Append("#").Append(sc.buildIndex);
+                      sb.Append(" frame=").Append(Time.frameCount).Append(" dt=").Append(Time.deltaTime.ToString("F4")).Append(" ts=").Append(Time.timeScale.ToString("F2"));
+                      sb.Append(" gfx=").Append(SystemInfo.graphicsDeviceType.ToString());
+                      sb.Append(" cs=").Append(QualitySettings.activeColorSpace.ToString());
+                      var rp = GraphicsSettings.currentRenderPipeline;
+                      sb.Append(" rp=").Append(rp == null ? "null" : rp.GetType().FullName + ":" + rp.name);
+                      var qrp = QualitySettings.renderPipeline;
+                      sb.Append(" qrp=").Append(qrp == null ? "null" : qrp.GetType().FullName + ":" + qrp.name);
+                      sb.Append(" cams=").Append(Camera.allCamerasCount);
+                      var cm = Camera.main;
+                      if (cm == null) sb.Append(" mainCam=null");
+                      else sb.Append(" mainCam=").Append(cm.name).Append(" en=").Append(cm.enabled).Append(" act=").Append(cm.isActiveAndEnabled).Append(" clear=").Append(cm.clearFlags).Append(" bg=").Append(cm.backgroundColor.ToString()).Append(" px=").Append(cm.pixelWidth).Append("x").Append(cm.pixelHeight).Append(" rt=").Append(cm.targetTexture == null ? "null" : cm.targetTexture.name);
+                      var canvases = FindObjectsOfType<Canvas>();
+                      sb.Append(" canvases=").Append(canvases.Length);
+                      for (int i = 0; i < canvases.Length && i < 6; i++)
+                      {
+                          var c = canvases[i];
+                          sb.Append(" [").Append(c.name).Append(" act=").Append(c.isActiveAndEnabled).Append(" mode=").Append(c.renderMode).Append(" order=").Append(c.sortingOrder).Append(" scale=").Append(c.scaleFactor.ToString("F2"));
+                          var rt = c.GetComponent<RectTransform>();
+                          if (rt != null) sb.Append(" rect=").Append(rt.rect.width.ToString("F0")).Append("x").Append(rt.rect.height.ToString("F0")).Append(" ls=").Append(rt.localScale.ToString("F2"));
+                          var cg = c.GetComponent<CanvasGroup>();
+                          if (cg != null) sb.Append(" cgA=").Append(cg.alpha.ToString("F2"));
+                          var crs = c.GetComponentsInChildren<CanvasRenderer>(true);
+                          int act = 0;
+                          for (int k = 0; k < crs.Length; k++) if (crs[k].gameObject.activeInHierarchy) act++;
+                          sb.Append(" cr=").Append(crs.Length).Append("/").Append(act).Append("]");
+                      }
+                      var es = EventSystem.current;
+                      sb.Append(" es=").Append(es == null ? "null" : es.name);
+                      sb.Append(" screen=").Append(Screen.width).Append("x").Append(Screen.height).Append(" ori=").Append(Screen.orientation.ToString());
+                      sb.Append(" shUI=").Append(Shader.Find("UI/Default") != null);
+                      sb.Append(" shURPLit=").Append(Shader.Find("Universal Render Pipeline/Lit") != null);
+                      sb.Append(" shTMP=").Append(Shader.Find("TextMeshPro/Distance Field") != null);
+                      Debug.Log(sb.ToString());
+                  }
+                  catch (System.Exception e)
+                  {
+                      Debug.Log("[SarahDiag] LogAll EX " + e);
+                  }
+              }
+          }
+
+          public static class SarahDiagBootstrap
+          {
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              private static void Boot()
+              {
+                  Debug.Log("[SarahDiag] AfterSceneLoad hook fired");
+                  var go = new GameObject("SarahDiagRunner");
+                  go.AddComponent<SarahDiagRunner>();
+              }
+          }
+          EOF
+          echo "--- SarahDiag.cs ---"
+          cat "$D/SarahDiag.cs"
+
+      - name: Scan and fix DLL module kind (CIL Linker guard)
+        run: |
+          python3 - <<'PYEOF'
+          import os, struct
+
+          root = '/mnt/work/proj/ExportedProject'
+          def U16(b, o): return struct.unpack_from('<H', b, o)[0]
+          def U32(b, o): return struct.unpack_from('<I', b, o)[0]
+          def U64(b, o): return struct.unpack_from('<Q', b, o)[0]
+
+          def rva2off(secs, rva):
+              for va, vs, rs, rp in secs:
+                  if va <= rva < va + max(vs, rs):
+                      d = rva - va
+                      if d < rs:
+                          return rp + d
+              return None
+
+          def analyze(path):
+              b = open(path, 'rb').read()
+              if len(b) < 0x40 or b[:2] != b'MZ':
+                  return dict(kind='NOT_PE')
+              pe = U32(b, 0x3c)
+              if b[pe:pe+4] != b'PE\0\0':
+                  return dict(kind='NOT_PE')
+              nsec = U16(b, pe + 6); optsz = U16(b, pe + 20); chars = U16(b, pe + 22)
+              opt = pe + 24; magic = U16(b, opt); subs = U16(b, opt + 68)
+              dd = opt + (96 if magic == 0x10b else 112)
+              cor_rva = cor_size = 0
+              if dd + 120 <= opt + optsz and dd + 120 <= len(b):
+                  cor_rva, cor_size = struct.unpack_from('<II', b, dd + 112)
+              secs = []
+              st = pe + 24 + optsz
+              for i in range(nsec):
+                  s = st + i * 40
+                  if s + 40 > len(b):
+                      break
+                  vs, va, rs, rp = struct.unpack_from('<IIII', b, s + 8)
+                  secs.append((va, vs, rs, rp))
+              managed = cor_rva != 0 and cor_size != 0
+              if chars & 0x2000:
+                  kind = 'Dll'
+              elif subs == 3:
+                  kind = 'Console'
+              elif subs == 2:
+                  kind = 'Windows'
+              else:
+                  kind = 'Other(sub=%d)' % subs
+              has_asm = None
+              if managed:
+                  try:
+                      co = rva2off(secs, cor_rva)
+                      md_off = rva2off(secs, U32(b, co + 8))
+                      vlen = U32(b, md_off + 12)
+                      p = md_off + 16 + vlen
+                      nstreams = U16(b, p + 2)
+                      p += 4
+                      streams = {}
+                      for _ in range(nstreams):
+                          off = U32(b, p); size = U32(b, p + 4); p += 8
+                          e = b.index(b'\0', p)
+                          name = b[p:e].decode('ascii', 'replace')
+                          p = e + 1
+                          p = (p + 3) & ~3
+                          streams[name] = off
+                      key = '#~' if '#~' in streams else '#-'
+                      t = md_off + streams[key]
+                      valid = U64(b, t + 8)
+                      p2 = t + 24
+                      cnt = 0
+                      for i in range(64):
+                          if (valid >> i) & 1:
+                              c = U32(b, p2); p2 += 4
+                              if i == 0x20:
+                                  cnt = c
+                      has_asm = cnt > 0
+                  except Exception:
+                      has_asm = None
+              return dict(kind=kind, managed=managed, has_asm=has_asm, chars=hex(chars), size=len(b))
+
+          count = 0
+          bad = []
+          patched = []
+          for base, dirs, files in os.walk(root):
+              for f in files:
+                  if not f.lower().endswith('.dll'):
+                      continue
+                  p = os.path.join(base, f)
+                  count += 1
+                  try:
+                      info = analyze(p)
+                  except Exception as ex:
+                      print('ERR analyzing', p, ex)
+                      continue
+                  if info['kind'] != 'Dll' or info.get('has_asm') is False:
+                      bad.append((p, info))
+                      if info['kind'] != 'Dll' and info.get('managed') and info.get('has_asm'):
+                          bb = bytearray(open(p, 'rb').read())
+                          pe = U32(bb, 0x3c)
+                          co = pe + 22
+                          c = U16(bb, co)
+                          struct.pack_into('<H', bb, co, c | 0x2000)
+                          open(p, 'wb').write(bb)
+                          patched.append(p)
+          print('dll scanned:', count)
+          print('suspicious dlls:', len(bad))
+          for p, info in bad:
+              print('  SUSPECT', os.path.relpath(p, root), info)
+          print('patched (exe-kind -> Dll flag):', len(patched))
+          for p in patched:
+              print('  PATCHED', os.path.relpath(p, root))
+          PYEOF
+
+      - name: Scan and fix corrupt CustomAttribute signatures (CIL Linker guard 2)
+        run: |
+          python3 -m pip install --quiet --break-system-packages dnfile 2>/dev/null || python3 -m pip install --quiet dnfile 2>/dev/null || true
+          python3 - <<'PYEOF'
+          #!/usr/bin/env python3
+          """Cecil-compatible CustomAttribute blob validator (dnfile based)."""
+          import os
+          import struct
+          import sys
+          import dnfile
+
+
+          class ParseError(Exception):
+              pass
+
+
+          class BlobFail(ParseError):
+              def __init__(self, msg, named_off=None):
+                  super().__init__(msg)
+                  self.named_off = named_off
+
+
+          def cmp_uint(data, pos):
+              if pos >= len(data):
+                  raise ParseError('eof')
+              b0 = data[pos]
+              if b0 & 0x80 == 0:
+                  return b0, pos + 1
+              if b0 & 0xC0 == 0x80:
+                  if pos + 1 >= len(data):
+                      raise ParseError('eof')
+                  return ((b0 & 0x3F) << 8) | data[pos + 1], pos + 2
+              if b0 & 0xE0 == 0xC0:
+                  if pos + 3 >= len(data):
+                      raise ParseError('eof')
+                  return ((b0 & 0x1F) << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3], pos + 4
+              raise ParseError('bad compressed uint')
+
+
+          def ser_string(data, pos):
+              if pos >= len(data):
+                  raise ParseError('eof ser')
+              if data[pos] == 0xFF:
+                  return None, pos + 1
+              n, pos = cmp_uint(data, pos)
+              if pos + n > len(data):
+                  raise ParseError('eof ser bytes')
+              return data[pos:pos + n], pos + n
+
+
+          PRIM_SIZE = {1: 0, 2: 1, 3: 2, 4: 1, 5: 1, 6: 2, 7: 2, 8: 4, 9: 4, 10: 8, 11: 8, 12: 4, 13: 8}
+          PRIM_NAMES = {2: 'Boolean', 3: 'Char', 4: 'I1', 5: 'U1', 6: 'I2', 7: 'U2', 8: 'I4', 9: 'U4',
+                        10: 'I8', 11: 'U8', 12: 'R4', 13: 'R8', 14: 'String'}
+
+
+          class Ctx:
+              def __init__(self, path):
+                  self.pe = dnfile.dnPE(path)
+                  self.md = self.pe.net.mdtables
+                  self.enum_cache = {}
+
+              def table_name(self, coded):
+                  return type(coded.table).__name__
+
+              def resolve_typedef_enum(self, rid):
+                  """rid: 1-based TypeDef row index -> underlying byte size or None"""
+                  if rid in self.enum_cache:
+                      return self.enum_cache[rid]
+                  res = None
+                  try:
+                      row = self.md.TypeDef.rows[rid - 1]
+                      ext = row.Extends
+                      if ext is not None:
+                          tn = self.table_name(ext)
+                          if tn == 'TypeRef':
+                              tr = ext.row
+                              if tr.TypeNamespace == 'System' and tr.TypeName == 'Enum':
+                                  res = self.enum_underlying(rid)
+                          elif tn == 'TypeDef':
+                              # walk up a bit
+                              if self.is_enum_typedef(ext.row_index if hasattr(ext, 'row_index') else None):
+                                  res = self.enum_underlying(rid)
+                  except Exception:
+                      res = None
+                  self.enum_cache[rid] = res
+                  return res
+
+              def is_enum_typedef(self, rid, depth=0):
+                  if not rid or depth > 8:
+                      return False
+                  row = self.md.TypeDef.rows[rid - 1]
+                  ext = row.Extends
+                  if ext is None:
+                      return False
+                  tn = self.table_name(ext)
+                  if tn == 'TypeRef':
+                      tr = ext.row
+                      return tr.TypeNamespace == 'System' and tr.TypeName == 'Enum'
+                  if tn == 'TypeDef':
+                      return self.is_enum_typedef(ext.row_index, depth + 1)
+                  return False
+
+              def enum_underlying(self, typedef_rid):
+                  row = self.md.TypeDef.rows[typedef_rid - 1]
+                  fl = row.FieldList
+                  if isinstance(fl, list):
+                      idxs = [getattr(x, 'row_index', None) or x.row_index for x in fl]
+                  else:
+                      idxs = [getattr(fl, 'row_index', fl)]
+                  for i in idxs:
+                      if i is None:
+                          continue
+                      f = self.md.Field.rows[i - 1]
+                      if str(f.Name) == 'value__':
+                          sig = bytes(f.Signature.value)
+                          # FIELD sig: 0x06 then type
+                          if len(sig) >= 2 and sig[0] == 0x06:
+                              return PRIM_SIZE.get(sig[1], 4)
+                          return 4
+                  return 4
+
+              def typedeforref(self, token):
+                  tag = token & 3
+                  rid = token >> 2
+                  if rid == 0:
+                      return ('none',)
+                  if tag == 0:
+                      row = self.md.TypeDef.rows[rid - 1]
+                      sz = self.resolve_typedef_enum(rid)
+                      if sz is not None:
+                          return ('enum', sz)
+                      return ('valuetype', rid, str(row.TypeNamespace), str(row.TypeName))
+                  if tag == 1:
+                      row = self.md.TypeRef.rows[rid - 1]
+                      ns, nm = str(row.TypeNamespace), str(row.TypeName)
+                      if ns == 'System' and nm == 'Type':
+                          return ('type',)
+                      return ('classref', ns, nm)
+                  if tag == 2:
+                      ts = self.md.TypeSpec.rows[rid - 1]
+                      sig = bytes(ts.Signature.value)
+                      p, t = parse_type(sig, 0, self, {})
+                      return t
+                  raise ParseError('bad typedeforref tag')
+
+              def resolve_typename(self, name):
+                  """TypeParser-like: resolve a type name string to see if it is an enum"""
+                  name = name.strip()
+                  if name.endswith('[]'):
+                      return ('szarray', ('classref', '', name))
+                  import re
+                  m = re.match(r'^\[?([\w\.\+`]+?)(?:,|=|$)', name)
+                  base = m.group(1) if m else name
+                  base = base.split(',')[0].strip()
+                  # strip assembly part
+                  for nm in (base, base.split(',')[0]):
+                      for r in self.md.TypeRef.rows:
+                          if str(r.TypeName) == nm.split('.')[-1] and (str(r.TypeNamespace) + '.' + str(r.TypeName)) == nm.replace('+', '.'):
+                              ns = str(r.TypeNamespace)
+                              if ns == 'System' and nm.split('.')[-1] == 'Type':
+                                  return ('type',)
+                              return ('classref', ns, nm)
+                  return ('classref', '', base)
+
+
+          def parse_type(sig, pos, ctx, gen):
+              if pos >= len(sig):
+                  raise ParseError('eof type')
+              et = sig[pos]
+              pos += 1
+              if et in PRIM_SIZE or et == 14:
+                  return pos, ('prim', et)
+              if et == 0x1C:  # Object
+                  return pos, ('object',)
+              if et == 0x0F:  # Ptr
+                  return parse_type(sig, pos, ctx, gen)
+              if et in (0x10, 0x1E, 0x45):  # ByRef, MVar? careful: 0x1E is MVar, 0x45 pinned
+                  if et == 0x1E:  # MVar
+                      _, pos = cmp_uint(sig, pos)
+                      return pos, ('var',)
+                  return parse_type(sig, pos, ctx, gen)
+              if et == 0x13:  # Var
+                  _, pos = cmp_uint(sig, pos)
+                  return pos, ('var',)
+              if et == 0x1D:  # SZARRAY
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  return pos, ('szarray', t)
+              if et == 0x14:  # ARRAY
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  rank, pos = cmp_uint(sig, pos)
+                  ns, pos = cmp_uint(sig, pos)
+                  for _ in range(ns):
+                      _, pos = cmp_uint(sig, pos)
+                  nl, pos = cmp_uint(sig, pos)
+                  for _ in range(nl):
+                      _, pos = cmp_uint(sig, pos)
+                  return pos, ('array', t)
+              if et in (0x11, 0x12):  # VALUETYPE / CLASS
+                  tok, pos = cmp_uint(sig, pos)
+                  return pos, ctx.typedeforref(tok)
+              if et == 0x15:  # GENERICINST
+                  pos, t = parse_type(sig, pos, ctx, gen)
+                  n, pos = cmp_uint(sig, pos)
+                  for _ in range(n):
+                      pos, _ = parse_type(sig, pos, ctx, gen)
+                  return pos, t
+              if et in (0x1F, 0x20):  # CMOD_REQD/OPT
+                  tok, pos = cmp_uint(sig, pos)
+                  return parse_type(sig, pos, ctx, gen)
+              if et == 0x1B:  # FNPTR
+                  pos, _ = parse_method_sig(sig, pos, ctx)
+                  return pos, ('fnptr',)
+              if et == 0x16:  # TypedByRef
+                  return pos, ('typedbyref',)
+              if et == 0x18 or et == 0x19:  # I / U
+                  return pos, ('prim', 8 if et == 0x18 else 9)
+              if et == 0x41:  # SENTINEL
+                  return pos, ('sentinel',)
+              raise ParseError('unknown type elem 0x%02x' % et)
+
+
+          def parse_method_sig(sig, pos, ctx):
+              """returns pos, [param types]"""
+              cc = sig[pos]
+              pos += 1
+              if cc & 0x10:
+                  _, pos = cmp_uint(sig, pos)
+              n, pos = cmp_uint(sig, pos)
+              pos, _ = parse_type(sig, pos, ctx, {})
+              types = []
+              for _ in range(n):
+                  pos, t = parse_type(sig, pos, ctx, {})
+                  types.append(t)
+              return pos, types
+
+
+          def read_value(data, pos, t, ctx):
+              """Cecil ReadCustomAttributeElement; returns new pos"""
+              k = t[0]
+              if k == 'prim':
+                  et = t[1]
+                  if et == 14:  # string
+                      _, pos = ser_string(data, pos)
+                      return pos
+                  sz = PRIM_SIZE.get(et)
+                  if sz is None:
+                      raise ParseError('prim unknown %d' % et)
+                  if pos + sz > len(data):
+                      raise ParseError('eof prim')
+                  return pos + sz
+              if k == 'object':
+                  # tagged object: read FieldOrPropType first
+                  pos, tt = read_fieldorproptype(data, pos, ctx)
+                  return read_value(data, pos, tt, ctx)
+              if k == 'szarray' or k == 'array':
+                  if pos + 4 > len(data):
+                      raise ParseError('eof arr len')
+                  n = struct.unpack_from('<I', data, pos)[0]
+                  pos += 4
+                  if n == 0xFFFFFFFF:
+                      return pos
+                  elem = t[1]
+                  if n > 100000:
+                      raise ParseError('arr too big')
+                  for _ in range(n):
+                      pos = read_value(data, pos, elem, ctx)
+                  return pos
+              if k == 'enum':
+                  sz = t[1]
+                  if pos + sz > len(data):
+                      raise ParseError('eof enum')
+                  return pos + sz
+              if k == 'enum_named':
+                  return pos + 4
+              if k == 'type':
+                  _, pos = ser_string(data, pos)
+                  return pos
+              if k == 'classref':
+                  ns, nm = t[1], t[2]
+                  if ns == 'System' and nm == 'Type':
+                      _, pos = ser_string(data, pos)
+                      return pos
+                  # maybe enum by name: look up TypeRef table by name
+                  for r in ctx.md.TypeRef.rows:
+                      if str(r.TypeName) == nm.split('.')[-1]:
+                          # cannot easily know enum-ness; assume enum 4 bytes
+                          return pos + 4
+                  return pos + 4
+              if k == 'valuetype':
+                  raise ParseError('valuetype value unsupported %s.%s' % (t[2], t[3]))
+              if k == 'var':
+                  return pos + 4
+              raise ParseError('unsupported value kind %r' % (t,))
+
+
+          def read_fieldorproptype(data, pos, ctx):
+              if pos >= len(data):
+                  raise ParseError('eof fieldorproptype')
+              et = data[pos]
+              pos += 1
+              if et == 0x51:  # Boxed
+                  return pos, ('object',)
+              if et == 0x1D:  # SZARRAY
+                  pos, t = read_fieldorproptype(data, pos, ctx)
+                  return pos, ('szarray', t)
+              if et == 0x55:  # Enum -> type name string
+                  s, pos = ser_string(data, pos)
+                  nm = (s or b'').decode('utf-8', 'replace')
+                  return pos, ('enum_named', nm)
+              if et == 0x50:  # Type
+                  return pos, ('type',)
+              if et in PRIM_SIZE or et == 14:
+                  return pos, ('prim', et)
+              raise ParseError('FieldOrPropType bad 0x%02x(%d)' % (et, et))
+
+
+          def validate_blob(data, ctor_types, ctx):
+              """returns named_off (offset of NumNamed field) or None"""
+              pos = 0
+              if len(data) < 2:
+                  return None
+              if data[0] != 1 or data[1] != 0:
+                  raise BlobFail('bad prolog %02x%02x' % (data[0], data[1]), None)
+              pos = 2
+              try:
+                  for t in ctor_types:
+                      pos = read_value(data, pos, t, ctx)
+              except Exception as ex:
+                  raise BlobFail('fixed-args: %s' % ex, None)
+              if pos >= len(data):
+                  return None
+              if pos + 2 > len(data):
+                  raise BlobFail('eof named count', None)
+              named = data[pos] | (data[pos + 1] << 8)
+              named_off = pos
+              pos += 2
+              if named == 0:
+                  return named_off
+              try:
+                  for i in range(named):
+                      if pos >= len(data):
+                          return named_off
+                      kind = data[pos]
+                      pos += 1
+                      pos, t = read_fieldorproptype(data, pos, ctx)
+                      name, pos = ser_string(data, pos)
+                      pos = read_value(data, pos, t, ctx)
+                      if kind not in (0x53, 0x54):
+                          raise ParseError('named kind 0x%02x' % kind)
+              except BlobFail:
+                  raise
+              except Exception as ex:
+                  raise BlobFail('named-args: %s' % ex, named_off)
+              return named_off
+
+
+          def scan_dll(path, patch=False):
+              """returns (total_ca, fails, fixed)"""
+              ctx = Ctx(path)
+              md = ctx.md
+              ca = md.CustomAttribute
+              fails = []
+              fixed = []
+              raw = None
+              for i, r in enumerate(ca.rows):
+                  v = r.Value
+                  if v is None:
+                      continue
+                  data = bytes(v.value)
+                  if len(data) < 2:
+                      continue
+                  ct = r.Type
+                  row = ct.row
+                  try:
+                      sig = bytes(row.Signature.value)
+                      _, ptypes = parse_method_sig(sig, 0, ctx)
+                  except Exception as ex:
+                      fails.append(dict(rid=i + 1, err='sigfail: %s' % ex, named_off=None))
+                      continue
+                  try:
+                      validate_blob(data, ptypes, ctx)
+                  except BlobFail as ex:
+                      par = r.Parent
+                      rec = dict(rid=i + 1, err=str(ex), named_off=ex.named_off,
+                                 parent='%s#%s' % (ctx.table_name(par), getattr(par, 'row_index', None)),
+                                 blob_len=len(data), blob_head=data[:24].hex())
+                      fails.append(rec)
+                      if patch and ex.named_off is not None and ex.named_off + 2 <= len(data):
+                          if raw is None:
+                              raw = bytearray(open(path, 'rb').read())
+                          off0 = ctx.pe.get_offset_from_rva(v.rva)
+                          rs = max(getattr(v, 'raw_size', len(data) + 1), len(data) + 1)
+                          seg = bytes(raw[off0:off0 + rs])
+                          k = seg.find(data)
+                          if k < 0:
+                              rec['err'] += ' (offset-mismatch!)'
+                              continue
+                          off = off0 + k
+                          struct.pack_into('<H', raw, off + ex.named_off, 0)
+                          fixed.append(rec)
+              if raw is not None:
+                  open(path, 'wb').write(raw)
+              return len(ca.rows), fails, fixed
+
+
+          if __name__ == '__main__':
+              root = sys.argv[1] if len(sys.argv) > 1 else '/mnt/work/proj/ExportedProject'
+              patch = '--nopatch' not in sys.argv
+              files = []
+              for base, dirs, fs in os.walk(root):
+                  for f in fs:
+                      if f.lower().endswith('.dll'):
+                          files.append(os.path.join(base, f))
+              files.sort()
+              print('ca-scan root:', root, 'dll files:', len(files), 'patch:', patch)
+              nfail = 0
+              nfix = 0
+              for p in files:
+                  try:
+                      total, fails, fixed = scan_dll(p, patch=patch)
+                  except Exception as ex:
+                      print('  LOAD-ERR', os.path.relpath(p, root), repr(ex)[:200])
+                      continue
+                  if fails:
+                      nfail += len(fails)
+                      nfix += len(fixed)
+                      print('  DLL', os.path.relpath(p, root), 'CA rows', total, 'FAILS', len(fails), 'FIXED', len(fixed))
+                      for rec in fails[:20]:
+                          print('    FAIL', rec)
+              print('ca-scan done: failed blobs', nfail, 'patched', nfix)
+          PYEOF
+
+      - name: v33 restore real UGUI / URP / Core / TMP assemblies (compile from Unity builtin packages)
+        run: |
+          set -e
+          echo "=== v33: compile real UGUI / URP / Core / TMP assemblies ==="
+          mkdir -p /mnt/work/v33 /mnt/work/restored
+          cd /mnt/work/v33
+          curl -fsSL --retry 4 --retry-delay 3 -o tmp306.tgz https://packages.unity.com/com.unity.textmeshpro/-/com.unity.textmeshpro-3.0.6.tgz
+          rm -rf tmp306 && mkdir -p tmp306 && tar xzf tmp306.tgz -C tmp306
+          ls -l tmp306/package/Scripts/Runtime/Unity.TextMeshPro.asmdef
+          cat > /mnt/work/v33/restore_asm.py <<'PYEOF'
+          import os, sys, glob, json, subprocess
+
+          U = '/opt/unity/Editor/Data'
+          B = U + '/Resources/PackageManager/BuiltInPackages'
+          DOTNET = U + '/NetCoreRuntime/dotnet'
+          CSC = U + '/DotNetSdkRoslyn/csc.dll'
+          MOD = U + '/Managed/UnityEngine'
+          NETSTD = U + '/NetStandard/ref/2.1.0/netstandard.dll'
+          OUT = '/mnt/work/restored'
+          TMP = '/mnt/work/v33/tmp306/package'
+          PLUG = '/mnt/work/proj/ExportedProject/Assets/Plugins'
+
+          os.makedirs(OUT, exist_ok=True)
+          mods = sorted(glob.glob(MOD + '/UnityEngine*.dll'))
+          print('engine modules:', len(mods), flush=True)
+
+          COMMON = [
+              'UNITY_ANDROID', 'PLATFORM_ANDROID', 'ENABLE_IL2CPP',
+              'UNITY_2021_3_40', 'UNITY_2021_3', 'UNITY_2021',
+              'UNITY_2021_3_OR_NEWER', 'UNITY_2021_2_OR_NEWER', 'UNITY_2021_1_OR_NEWER',
+              'UNITY_2020_3_OR_NEWER', 'UNITY_2020_2_OR_NEWER', 'UNITY_2020_1_OR_NEWER',
+              'UNITY_2019_4_OR_NEWER', 'UNITY_2019_3_OR_NEWER', 'UNITY_2019_2_OR_NEWER', 'UNITY_2019_1_OR_NEWER',
+              'UNITY_2018_4_OR_NEWER', 'UNITY_2018_3_OR_NEWER', 'UNITY_2018_2_OR_NEWER', 'UNITY_2018_1_OR_NEWER',
+              'UNITY_2017_4_OR_NEWER', 'UNITY_2017_3_OR_NEWER', 'UNITY_2017_2_OR_NEWER', 'UNITY_2017_1_OR_NEWER',
+              'UNITY_5_6_OR_NEWER', 'UNITY_5_5_OR_NEWER', 'UNITY_5_4_OR_NEWER', 'UNITY_5_3_OR_NEWER',
+              'NET_STANDARD', 'NET_STANDARD_2_0', 'NET_STANDARD_2_1', 'NETSTANDARD2_0', 'NETSTANDARD2_1',
+          ]
+
+          CORE_DEFS = COMMON + ['ENABLE_VR_MODULE', 'ENABLE_XR_MODULE', 'ENABLE_NVIDIA_MODULE', 'ENABLE_INPUT_SYSTEM_PACKAGE']
+          URP_DEFS = COMMON + ['ENABLE_VR_MODULE', 'ENABLE_XR_MODULE', 'ENABLE_INPUT_SYSTEM_PACKAGE',
+                               'USING_ANIMATION_MODULE', 'USING_PHYSICS2D_MODULE', 'ENABLE_BURST_1_0_0_OR_NEWER']
+          UGUI_DEFS = COMMON + ['PACKAGE_PHYSICS', 'PACKAGE_PHYSICS2D', 'PACKAGE_TILEMAP', 'PACKAGE_ANIMATION', 'PACKAGE_UITOOLKIT']
+          TMP_DEFS = COMMON
+
+
+          def dump_asmdef_refs(label, asmdef_path):
+              try:
+                  j = json.load(open(asmdef_path))
+              except Exception as e:
+                  print('!! cannot read', asmdef_path, e)
+                  return
+              print('-- asmdef', label, 'name=' + str(j.get('name')), 'refs=' + str(j.get('references')))
+              vd = j.get('versionDefines') or []
+              print('   versionDefines:', [d.get('define') for d in vd])
+
+
+          def compile_asm(name, src_dir, defs, unsafe, extra_refs):
+              srcs = sorted(glob.glob(src_dir + '/**/*.cs', recursive=True))
+              if not srcs:
+                  print('--- SKIP (no .cs sources):', name, src_dir, flush=True)
+                  return None
+              out = os.path.join(OUT, name + '.dll')
+              rsp = '/tmp/' + name + '.rsp'
+              L = ['-nologo', '-target:library', '-noconfig', '-nostdlib+', '-langversion:9.0', '-warn:0',
+                   '-out:' + out, '-define:' + ';'.join(defs), '-r:' + NETSTD]
+              if unsafe:
+                  L.append('-unsafe')
+              for r in mods:
+                  L.append('-r:' + r)
+              for r in extra_refs:
+                  L.append('-r:' + r)
+              for s in srcs:
+                  L.append('"' + s + '"')
+              open(rsp, 'w').write('\n'.join(L))
+              p = subprocess.run([DOTNET, CSC, '@' + rsp], capture_output=True, text=True, timeout=2400)
+              ok = (p.returncode == 0 and os.path.exists(out))
+              print('=== csc %s rc=%d srcs=%d out=%d' % (
+                  name, p.returncode, len(srcs), os.path.getsize(out) if os.path.exists(out) else -1), flush=True)
+              if not ok:
+                  print((p.stdout or '')[-7000:])
+                  print((p.stderr or '')[-2000:])
+              return out if ok else False
+
+
+          dump_asmdef_refs('core', B + '/com.unity.render-pipelines.core/Runtime/Unity.RenderPipelines.Core.Runtime.asmdef')
+          dump_asmdef_refs('urp', B + '/com.unity.render-pipelines.universal/Runtime/Unity.RenderPipelines.Universal.Runtime.asmdef')
+          dump_asmdef_refs('ugui', B + '/com.unity.ugui/Runtime/UnityEngine.UI.asmdef')
+
+          stub_burst = PLUG + '/Unity.Burst.dll'
+          stub_input = PLUG + '/Unity.InputSystem.dll'
+          print('stub exists: burst=%s input=%s' % (os.path.exists(stub_burst), os.path.exists(stub_input)))
+
+          r = []
+          r.append(compile_asm('Unity.RenderPipelines.Core.Runtime',
+                               B + '/com.unity.render-pipelines.core/Runtime', CORE_DEFS, True,
+                               [stub_burst, stub_input]))
+          core_dll = OUT + '/Unity.RenderPipelines.Core.Runtime.dll'
+          extra_urp = []
+          if os.path.exists(core_dll):
+              extra_urp.append(core_dll)
+          extra_urp += [stub_burst, stub_input]
+
+          r.append(compile_asm('Unity.RenderPipeline.Universal.ShaderLibrary',
+                               B + '/com.unity.render-pipelines.universal/ShaderLibrary', URP_DEFS, False,
+                               [x for x in extra_urp if x]))
+          shader_dll = OUT + '/Unity.RenderPipeline.Universal.ShaderLibrary.dll'
+          if os.path.exists(shader_dll):
+              extra_urp.append(shader_dll)
+
+          r.append(compile_asm('Unity.RenderPipelines.Universal.Runtime',
+                               B + '/com.unity.render-pipelines.universal/Runtime', URP_DEFS, True, extra_urp))
+          r.append(compile_asm('UnityEngine.UI',
+                               B + '/com.unity.ugui/Runtime', UGUI_DEFS, False, []))
+          ui_dll = OUT + '/UnityEngine.UI.dll'
+          r.append(compile_asm('Unity.TextMeshPro', TMP + '/Scripts/Runtime', TMP_DEFS, False,
+                               [ui_dll] if os.path.exists(ui_dll) else []))
+
+          print('==== RESULT ====')
+          for x in r:
+              print('  ', x)
+          ok = all(x not in (False,) for x in r)
+          print('ALL_OK' if ok else 'COMPILE_FAILED')
+          sys.exit(0 if ok else 1)
+          PYEOF
+          docker pull unityci/editor:ubuntu-2021.3.40f1-android-3
+          docker run --rm --entrypoint python3 -v /mnt/work:/mnt/work unityci/editor:ubuntu-2021.3.40f1-android-3 /mnt/work/v33/restore_asm.py
+          echo "--- restored assemblies ---"
+          ls -l /mnt/work/restored/
+          python3 - <<'PYEOF2'
+          import os, shutil
+          P='/mnt/work/proj/ExportedProject/Assets/Plugins'
+          R='/mnt/work/restored'
+          names=['UnityEngine.UI.dll','Unity.TextMeshPro.dll','Unity.RenderPipelines.Core.Runtime.dll','Unity.RenderPipelines.Universal.Runtime.dll','Unity.RenderPipeline.Universal.ShaderLibrary.dll']
+          for n in names:
+              s=os.path.join(R,n); d=os.path.join(P,n)
+              if not os.path.exists(s):
+                  print('skip (not rebuilt):', n); continue
+              old=os.path.getsize(d) if os.path.exists(d) else -1
+              if old < 0:
+                  print('WARN: target plugin dll missing in project:', d)
+              shutil.copyfile(s,d)
+              print('REPLACED %-42s %8d -> %8d' % (n, old, os.path.getsize(d)))
+          PYEOF2
+          echo "--- plugins after swap ---"
+          ls -l /mnt/work/proj/ExportedProject/Assets/Plugins/UnityEngine.UI.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.TextMeshPro.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.RenderPipelines.Core.Runtime.dll /mnt/work/proj/ExportedProject/Assets/Plugins/Unity.RenderPipelines.Universal.Runtime.dll
+
+      - name: Restore Unity Library cache (IL2CPP ARM64)
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /mnt/work/proj/ExportedProject/Library
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
+
+      - name: Prune stale Library caches before build (free ~4G)
+        continue-on-error: true
+        run: |
+          P=/mnt/work/proj/ExportedProject/Library
+          echo "--- before prune ---"
+          du -xsh "$P" 2>/dev/null || true
+          # PlayerDataCache (3.9G in the cached Library) is stale player-build output; Unity regenerates it on build.
+          rm -rf "$P/PlayerDataCache" "$P/BuildPlayerData" "$P/LastBuild.buildreport" 2>/dev/null || true
+          echo "--- after prune ---"
+          du -xsh "$P" 2>/dev/null || true
+          df -h /
+
+      - name: Disk audit before build
+        continue-on-error: true
+        run: |
+          {
+          echo "=== df ==="; df -h / /mnt 2>/dev/null || df -h
+          echo "=== mem ==="; free -h; swapon --show || true
+          echo "=== top-level (largest last) ==="
+          sudo du -xsh /usr /opt /var /home /mnt/* 2>/dev/null | sort -h | tail -20 || true
+          echo "=== /usr /opt /home breakdown ==="
+          sudo du -xsh /usr/* /opt/* /home/* 2>/dev/null | sort -h | tail -25 || true
+          echo "=== /usr/lib /usr/local breakdown ==="
+          sudo du -xsh /usr/lib/* /usr/local/* 2>/dev/null | sort -h | tail -20 || true
+          echo "=== /mnt/work breakdown ==="
+          sudo du -xsh /mnt/work /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -h | tail -15 || true
+          echo "=== Library breakdown ==="
+          sudo du -xsh /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -h | tail -25 || true
+          echo "=== docker ==="
+          sudo du -xsh /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          docker info --format 'DockerRootDir={{.DockerRootDir}}' 2>/dev/null || true
+          docker system df 2>/dev/null || true
+          echo "=== where is the rest? (v27) ==="
+          sudo du -xsh /usr/share/* 2>/dev/null | sort -h | tail -12 || true
+          sudo du -xsh /home/runner/* /home/runner/.??* /root /tmp/* 2>/dev/null | sort -h | tail -15 || true
+          } | tee /mnt/work/disk_audit.txt
+
+      - name: Build Android APK
+        timeout-minutes: 240
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          game-ci --version || true
+          cd /mnt/work
+          rm -rf build proj/ExportedProject/Temp 2>/dev/null || true
+          set +e
+          TICK=0
+          ci_push() {
+            S="$GITHUB_WORKSPACE/ci-status"
+            mkdir -p "$S" 2>/dev/null || true
+            cp -f /mnt/work/heartbeat.log "$S/heartbeat.log" 2>/dev/null || true
+            cp -f /mnt/work/disk_audit.txt "$S/disk_audit.txt" 2>/dev/null || true
+            tail -n 80 /mnt/work/build.log > "$S/build_tail.txt" 2>/dev/null || true
+            df -h / > "$S/df.txt" 2>/dev/null || true
+            free -m > "$S/free.txt" 2>/dev/null || true
+            cp -f /mnt/work/sizes.log "$S/sizes.log" 2>/dev/null || true
+            ( cd "$GITHUB_WORKSPACE" 2>/dev/null && \
+              git config user.name "ci-heartbeat" && \
+              git config user.email "ci-heartbeat@users.noreply.github.com" && \
+              git add -A ci-status 2>/dev/null && \
+              { git commit -q -m "ci heartbeat $(date -u +%H:%M:%S) tick=${TICK:-0}" 2>/dev/null || true; } && \
+              git push -q --force origin "HEAD:refs/heads/ci-heartbeat" 2>/dev/null ) || echo "ci_push failed (ci-heartbeat branch not updated - check contents:write permission)"
+          }
+          echo "CMD: game-ci build proj/ExportedProject --target-platform Android --build-name SarahsHouse --builds-path build --versioning-strategy None --androidVersionCode 1 --allow-dirty-build"
+          ( game-ci build proj/ExportedProject \
+              --target-platform Android \
+              --build-name SarahsHouse \
+              --builds-path build \
+              --versioning-strategy None \
+              --androidVersionCode 1 \
+              --allow-dirty-build > >(tee build.log) 2>&1; echo $? > build.rc ) &
+          BG=$!
+          sleep 20
+          ci_push
+          (
+            while kill -0 "$BG" 2>/dev/null; do
+              sleep 60
+              kill -0 "$BG" 2>/dev/null || break
+              LOGN=$(timeout 5 wc -l < build.log 2>/dev/null | tr -dc '0-9')
+              TOP=$(timeout 5 ps -eo pcpu,pmem,rss,comm --sort=-pcpu 2>/dev/null | awk 'NR==2{printf "%s %s%% %dMB", $4, $1, $3/1024}')
+              MEM=$(timeout 5 free -m 2>/dev/null | awk 'NR==2{printf "used=%sMB avail=%sMB", $3, $7}')
+              SWP=$(timeout 5 free -m 2>/dev/null | awk 'NR==3{printf "used=%sMB", $3}')
+              DISKR=$(timeout 5 df -h / 2>/dev/null | awk 'NR==2{printf "%s used, %s free (%s)", $3, $4, $5}')
+              DISKM=$(timeout 5 df -h /mnt 2>/dev/null | awk 'NR==2{printf "%s free", $4}')
+              AVL=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
+              LIBSZ=$(timeout 8 du -sm /mnt/work/proj/ExportedProject/Library 2>/dev/null | awk '{print $1}')
+              TMPSZ=$(timeout 8 du -sm /mnt/work/proj/ExportedProject/Temp 2>/dev/null | awk '{print $1}')
+              DOCKSZ=$(timeout 8 du -sm /mnt/docker 2>/dev/null | awk '{print $1}')
+              HB_LINE="=== heartbeat $(date -u +%H:%M:%S) | log=${LOGN:-?} lines | top=${TOP:-?} | mem ${MEM:-?} sw ${SWP:-?} | / ${DISKR:-?} | /mnt ${DISKM:-?} | lib=${LIBSZ:-?}M tmp=${TMPSZ:-?}M docker=${DOCKSZ:-?}M ==="
+              echo "$HB_LINE"
+              echo "$HB_LINE" >> /mnt/work/heartbeat.log 2>/dev/null || true
+              case "${AVL:-}" in ''|*[!0-9]*) AVL=99 ;; esac
+              if [ "$AVL" -lt 4 ]; then
+                echo "!!! LOW DISK: only ${AVL}G free on / - emergency cleanup" | tee -a /mnt/work/heartbeat.log
+                sudo rm -rf /usr/share/doc /usr/share/man /usr/share/locale /var/cache/apt /var/lib/apt/lists /usr/lib/R /usr/share/R /usr/lib/ruby /usr/share/ruby /usr/lib/php /usr/share/php /usr/local/go 2>/dev/null || true
+                rm -rf "$HOME/.cache" /tmp/pear 2>/dev/null || true
+                docker image prune -f 2>/dev/null || true
+                df -h / 2>/dev/null | tee -a /mnt/work/heartbeat.log || true
+              fi
+              # --- v25: where does the disk go? snapshot biggest dirs every 3 ticks ---
+              if [ $((TICK % 3)) -eq 0 ]; then
+                { echo "--- $(date -u +%H:%M:%S) ---"
+                  echo "[Temp]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Temp/* 2>/dev/null | sort -rn | head -10
+                  echo "[Library]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/Library/* 2>/dev/null | sort -rn | head -10
+                  echo "[Library/Bee]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/* 2>/dev/null | sort -rn | head -10
+                  echo "[Bee/Android]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/* 2>/dev/null | sort -rn | head -10
+                  echo "[Bee/Android/Prj]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/* 2>/dev/null | sort -rn | head -10
+                  echo "[IL2CPP sub]"; timeout 20 du -ms /mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP/* 2>/dev/null | sort -rn | head -15
+                  echo "[proj top]"; timeout 15 du -ms /mnt/work/proj/ExportedProject/* 2>/dev/null | sort -rn | head -10
+                  echo "[docker]"; timeout 15 du -ms /mnt/docker /var/lib/docker /var/lib/containerd 2>/dev/null
+                  echo "[/var top]"; timeout 15 du -ms /var/* 2>/dev/null | sort -rn | head -8
+                  echo "[/home top]"; timeout 15 sudo du -ms /home/runner/* /home/runner/.??* /root /tmp/* 2>/dev/null | sort -rn | head -10
+                  echo "[/usr top]"; timeout 15 du -ms /usr/* 2>/dev/null | sort -rn | head -6
+                } >> /mnt/work/sizes.log 2>&1 || true
+              fi
+              # --- v27: gradle-started cleanup, ONCE (flag file). ALL rm use sudo:
+              #     the Unity container runs as root, so runner-owned rm -rf can silently fail on root-owned dirs.
+              #     Keep .../IL2CPP/Gradle (v25 mistake); everything else under Bee + big caches is disposable. ---
+              if [ ! -f /mnt/work/.gradle_cleanup_done ] && { pgrep -f 'gradle' >/dev/null 2>&1 || grep -q 'Building Gradle project' /mnt/work/build.log 2>/dev/null; }; then
+                echo ">>> Gradle started: cleanup phase (sudo)" | tee -a /mnt/work/heartbeat.log
+                for d in $(timeout 20 find /mnt/work/proj/ExportedProject/Library/Bee -maxdepth 6 -type d \( -name 'il2cppOutput' -o -name 'Il2CppBackup' \) 2>/dev/null); do
+                  SZ=$(timeout 30 sudo du -sm "$d" 2>/dev/null | awk '{print $1}')
+                  echo ">>> sudo rm IL2CPP intermediate $d (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                  sudo rm -rf "$d" 2>/dev/null || true
+                done
+                IL2=/mnt/work/proj/ExportedProject/Library/Bee/Android/Prj/IL2CPP
+                if [ -d "$IL2" ]; then
+                  for sub in "$IL2"/*; do
+                    [ -e "$sub" ] || continue
+                    if [ "$(basename "$sub")" = "Gradle" ]; then
+                      echo ">>> keeping $sub (the Gradle project must survive!)" | tee -a /mnt/work/heartbeat.log
+                      continue
+                    fi
+                    SZ=$(timeout 30 sudo du -sm "$sub" 2>/dev/null | awk '{print $1}')
+                    echo ">>> sudo rm IL2CPP sibling $sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$sub" 2>/dev/null || true
+                  done
+                fi
+                # Library/Bee/artifacts: keep objcopy_* (il2cpp symbols) just in case, drop the rest (d8kzr objects, Split, rsp)
+                ART=/mnt/work/proj/ExportedProject/Library/Bee/artifacts
+                if [ -d "$ART" ]; then
+                  for sub in "$ART"/*; do
+                    [ -e "$sub" ] || continue
+                    case "$(basename "$sub")" in
+                      objcopy*) echo ">>> keeping $sub (symbols)"; continue ;;
+                    esac
+                    SZ=$(timeout 30 sudo du -sm "$sub" 2>/dev/null | awk '{print $1}')
+                    echo ">>> sudo rm Bee/artifacts/$sub (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$sub" 2>/dev/null || true
+                  done
+                fi
+                for c in /mnt/work/proj/ExportedProject/Library/PlayerDataCache \
+                         /mnt/work/proj/ExportedProject/Temp/StagingArea; do
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 30 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> gradle-phase sudo rm $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                done
+                touch /mnt/work/.gradle_cleanup_done
+                df -h / 2>/dev/null | tail -1 | tee -a /mnt/work/heartbeat.log || true
+              fi
+              # --- v27: staged emergency cleanup while gradle keeps growing (free < 6G -> Library/Artifacts; < 4G -> Assets) ---
+              if [ -f /mnt/work/.gradle_cleanup_done ]; then
+                AVN=$(timeout 5 df -BG / 2>/dev/null | awk 'NR==2{gsub("G","",$4); print $4}')
+                case "${AVN:-}" in ''|*[!0-9]*) AVN=99 ;; esac
+                if [ "$AVN" -lt 6 ] && [ ! -f /mnt/work/.cleanup_libartifacts ]; then
+                  touch /mnt/work/.cleanup_libartifacts
+                  c=/mnt/work/proj/ExportedProject/Library/Artifacts
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 30 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> LOW (<6G free): sudo rm $c (${SZ:-?}M)" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                  df -h / | tail -1 | tee -a /mnt/work/heartbeat.log || true
+                fi
+                if [ "$AVN" -lt 4 ] && [ ! -f /mnt/work/.cleanup_assets ]; then
+                  touch /mnt/work/.cleanup_assets
+                  c=/mnt/work/proj/ExportedProject/Assets
+                  if [ -d "$c" ]; then
+                    SZ=$(timeout 60 sudo du -sm "$c" 2>/dev/null | awk '{print $1}')
+                    echo ">>> LOW (<4G free): sudo rm $c (${SZ:-?}M) - Unity already handed off to gradle" | tee -a /mnt/work/heartbeat.log
+                    sudo rm -rf "$c" 2>/dev/null || true
+                  fi
+                  df -h / | tail -1 | tee -a /mnt/work/heartbeat.log || true
+                fi
+              fi
+              TICK=$((TICK + 1))
+              if [ $((TICK % 3)) -eq 0 ]; then ci_push; fi
+            done
+          ) &
+          HB=$!
+          wait "$BG"
+          pkill -TERM -P "$HB" 2>/dev/null || true
+          kill "$HB" 2>/dev/null || true
+          wait "$HB" 2>/dev/null || true
+          sleep 2
+          ci_push
+          RC=$(cat build.rc 2>/dev/null || echo 1)
+          echo "===== build exit code: $RC ====="
+          echo "===== total compiler error lines ====="
+          grep -cE "error CS[0-9]+" build.log || true
+          echo "===== error code summary ====="
+          grep -oE "error CS[0-9]+" build.log | sort | uniq -c | sort -rn | head -20 || true
+          echo "===== first 40 compiler errors ====="
+          grep -E "error CS[0-9]+" build.log | head -40 || true
+          echo "===== build outputs ====="
+          ls -la build 2>/dev/null || true
+          find . -maxdepth 5 \( -name '*.apk' -o -name '*.aab' \) -ls || true
+          find /mnt/work -maxdepth 6 \( -name '*.apk' -o -name '*.aab' \) -ls 2>/dev/null || true
+          echo "===== last 120 lines of build.log ====="
+          tail -n 120 build.log 2>/dev/null || true
+          echo "===== key error lines ====="
+          grep -niE "aborting batchmode|error building player|buildfailedexception|build completed with a result|no space left|out of memory|fatal error|exception:|error:" build.log 2>/dev/null | tail -60 || true
+          echo "===== CIL linker context ====="
+          grep -n -A30 "Fatal error in Unity CIL Linker" build.log 2>/dev/null | head -70 || true
+          echo "===== staging managed dll kinds ====="
+          python3 - <<'PYEOF'
+          import glob, os, struct
+          d = '/mnt/work/proj/ExportedProject/Temp/StagingArea/Data/Managed'
+          fl = sorted(glob.glob(os.path.join(d, '*.dll')))
+          print('managed dll count:', len(fl))
+          for f in fl:
+              try:
+                  b = open(f, 'rb').read(4096)
+                  pe = struct.unpack_from('<I', b, 0x3c)[0]
+                  chars = struct.unpack_from('<H', b, pe + 22)[0]
+                  if not (chars & 0x2000):
+                      print('NON-DLL-KIND:', os.path.basename(f), hex(chars))
+              except Exception as ex:
+                  print('ERR', f, ex)
+          PYEOF
+          echo "===== gradle version lines ====="
+          grep -nE "versionCode|versionName|EvalIssueException" build.log 2>/dev/null | head -20 || true
+          echo "===== dmesg oom check ====="
+          sudo dmesg -T 2>/dev/null | grep -iE "out of memory|oom-kill|killed process" | tail -20 || true
+          echo "===== apk guard ====="
+          APK_COUNT=$(find /mnt/work -maxdepth 6 \( -name '*.apk' -o -name '*.aab' \) 2>/dev/null | wc -l)
+          echo "APK_COUNT=$APK_COUNT"
+          if [ "$RC" = "0" ] && [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: game-ci exited 0 but produced no APK"
+            exit 1
+          fi
+          exit $RC
+
+      - name: Verify v32 diag/bootstrap/orientation in built APK (hard gate)
+        if: success()
+        run: |
+          set -e
+          APK=$(find /mnt/work -maxdepth 6 -type f -name '*.apk' 2>/dev/null | head -1)
+          echo "APK=$APK"
+          test -n "$APK"
+          ls -l "$APK"
+          unzip -l "$APK" | grep -i "global-metadata.dat"
+          unzip -p "$APK" assets/bin/Data/Managed/Metadata/global-metadata.dat > /tmp/gm.dat
+          ls -l /tmp/gm.dat
+          echo "--- bootstrap/diag strings in APK metadata ---"
+          strings /tmp/gm.dat | grep -E "SarahBootstrap|SarahOrientation|DeviceBootstrap|SarahDiag" | head -20 || true
+          strings /tmp/gm.dat | grep -q "SarahBootstrapHelper"
+          strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
+          strings /tmp/gm.dat | grep -q "SarahDiagRunner"
+          strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
+          echo "--- AndroidManifest orientation ---"
+          unzip -p "$APK" AndroidManifest.xml > /tmp/am.bin
+          ls -l /tmp/am.bin
+          python3 - <<'PYEOF'
+          data = open('/tmp/am.bin', 'rb').read()
+          for s in ('sensorLandscape', 'landscape', 'fullSensor', 'portrait', 'unspecified'):
+              print('manifest contains %-16s utf8=%s utf16le=%s' % (s, (s.encode() in data), (s.encode('utf-16-le') in data)))
+          PYEOF
+          echo "V32_CHECK=OK: SarahDiagRunner + SarahDiagBootstrap + SarahBootstrapHelper + SarahOrientationHelper are compiled into this APK"
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: |
+            /mnt/work/build/Android
+            /mnt/work/proj/ExportedProject/build/Android
+            /mnt/work/build.log
+            /mnt/work/heartbeat.log
+            /mnt/work/disk_audit.txt
+            /mnt/work/sizes.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Save Unity Library cache (IL2CPP ARM64)
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /mnt/work/proj/ExportedProject/Library
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
