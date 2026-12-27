@@ -470,6 +470,226 @@ jobs:
           print('ORIENT: has SarahOrientationHelper =', 'SarahOrientationHelper' in cs)
           PYEOF
 
+      - name: Force OpenGLES3 graphics API for Android (v32)
+        run: |
+          python3 - <<'PYEOF'
+          p = '/mnt/work/proj/ExportedProject/ProjectSettings/ProjectSettings.asset'
+          s = open(p, encoding='utf-8').read()
+          lines = s.splitlines(keepends=True)
+          idx = None
+          for i, l in enumerate(lines):
+              if l.strip().startswith('m_BuildTargetGraphicsAPIs:'):
+                  idx = i
+                  break
+          print('--- BEFORE m_BuildTargetGraphicsAPIs (idx=%s) ---' % idx)
+          if idx is not None:
+              for x in lines[idx:idx + 16]:
+                  print('   ', x.rstrip())
+          else:
+              print('    (block not found - will append)')
+
+          def block_end(ls, start):
+              base = len(ls[start]) - len(ls[start].lstrip())
+              j = start + 1
+              while j < len(ls):
+                  t = ls[j]
+                  st = t.strip()
+                  if st == '':
+                      j += 1
+                      continue
+                  ind = len(t) - len(t.lstrip())
+                  if st.startswith('-') or ind > base:
+                      j += 1
+                      continue
+                  break
+              return j
+
+          if idx is None:
+              if not s.endswith('\n'):
+                  s += '\n'
+              s += '  m_BuildTargetGraphicsAPIs:\n  - m_BuildTarget: AndroidPlayer\n    m_APIs: 0b000000\n    m_Automatic: 0\n'
+              open(p, 'w', encoding='utf-8').write(s)
+              print('GLES: block missing, appended AndroidPlayer GLES3-only entry')
+          else:
+              j = block_end(lines, idx)
+              a_start = None
+              for k in range(idx + 1, j):
+                  if 'm_BuildTarget:' in lines[k] and 'AndroidPlayer' in lines[k]:
+                      a_start = k
+                      break
+              if a_start is None:
+                  entry_ind = None
+                  for t in lines[idx + 1:j]:
+                      if t.strip().startswith('-'):
+                          entry_ind = t[:t.index('-')]
+                          break
+                  if entry_ind is None:
+                      entry_ind = lines[idx][:len(lines[idx]) - len(lines[idx].lstrip())]
+                  sub = entry_ind + '  '
+                  new = [entry_ind + '- m_BuildTarget: AndroidPlayer\n',
+                         sub + 'm_APIs: 0b000000\n',
+                         sub + 'm_Automatic: 0\n']
+                  lines[idx + 1:idx + 1] = new
+                  print('GLES: inserted new AndroidPlayer entry after header (entry_ind=%r)' % entry_ind)
+              else:
+                  entry_ind = lines[a_start][:lines[a_start].index('-')]
+                  sub = entry_ind + '  '
+                  a_end = j
+                  for k in range(a_start + 1, j):
+                      if lines[k].strip().startswith('-') and (len(lines[k]) - len(lines[k].lstrip())) == len(entry_ind):
+                          a_end = k
+                          break
+                  has_apis = False
+                  has_auto = False
+                  for k in range(a_start, a_end):
+                      t = lines[k]
+                      if t.strip().startswith('m_APIs:'):
+                          ind = t[:len(t) - len(t.lstrip())]
+                          lines[k] = ind + 'm_APIs: 0b000000\n'
+                          has_apis = True
+                      elif t.strip().startswith('m_Automatic:'):
+                          ind = t[:len(t) - len(t.lstrip())]
+                          lines[k] = ind + 'm_Automatic: 0\n'
+                          has_auto = True
+                  if not has_auto:
+                      lines.insert(a_start + 1, sub + 'm_Automatic: 0\n')
+                  if not has_apis:
+                      lines.insert(a_start + 1, sub + 'm_APIs: 0b000000\n')
+                  print('GLES: patched existing AndroidPlayer entry at line %d (has_apis=%s has_auto=%s)' % (a_start + 1, has_apis, has_auto))
+              open(p, 'w', encoding='utf-8').write(''.join(lines))
+
+          s2 = open(p, encoding='utf-8').read()
+          lines2 = s2.splitlines(keepends=True)
+          idx2 = None
+          for i, l in enumerate(lines2):
+              if l.strip().startswith('m_BuildTargetGraphicsAPIs:'):
+                  idx2 = i
+                  break
+          print('--- AFTER m_BuildTargetGraphicsAPIs ---')
+          for x in lines2[idx2:idx2 + 16]:
+              print('   ', x.rstrip())
+          seg = ''.join(lines2[idx2:idx2 + 24])
+          assert 'AndroidPlayer' in seg, 'GLES patch failed: AndroidPlayer missing'
+          assert '0b000000' in seg, 'GLES patch failed: 0b000000 missing'
+          assert 'm_Automatic: 0' in seg, 'GLES patch failed: m_Automatic 0 missing'
+          print('GLES_PATCH=OK: AndroidPlayer APIs=0b000000 (OpenGLES3), automatic=0')
+          PYEOF
+
+      - name: Add Sarah runtime diagnostics runner (v32)
+        run: |
+          D=/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp
+          ls -d "$D"
+          cat > "$D/SarahDiag.cs" <<'EOF'
+          using UnityEngine;
+          using UnityEngine.SceneManagement;
+          using UnityEngine.Rendering;
+          using UnityEngine.EventSystems;
+          using System.Collections;
+          using System.Text;
+
+          public class SarahDiagRunner : MonoBehaviour
+          {
+              private IEnumerator Start()
+              {
+                  DontDestroyOnLoad(gameObject);
+                  yield return null;
+                  LogAll("t0");
+                  yield return new WaitForSecondsRealtime(2f);
+                  LogAll("t2");
+                  yield return new WaitForSecondsRealtime(3f);
+                  LogAll("t5");
+                  Capture("diag_s0");
+                  int guard = 0;
+                  while (guard < 2)
+                  {
+                      var sc = SceneManager.GetActiveScene();
+                      if (sc.buildIndex != 0) break;
+                      Debug.Log("[SarahDiag] forcing LoadScene(1) from " + sc.name + "#" + sc.buildIndex);
+                      try { SceneManager.LoadScene(1); }
+                      catch (System.Exception e) { Debug.Log("[SarahDiag] LoadScene(1) EX " + e); }
+                      yield return new WaitForSecondsRealtime(3f);
+                      LogAll("afterLoad1");
+                      Capture("diag_s1");
+                      guard++;
+                  }
+                  yield return new WaitForSecondsRealtime(3f);
+                  LogAll("t10");
+              }
+
+              private void Capture(string name)
+              {
+                  try
+                  {
+                      string p = System.IO.Path.Combine(Application.persistentDataPath, name + ".png");
+                      ScreenCapture.CaptureScreenshot(p);
+                      Debug.Log("[SarahDiag] screenshot -> " + p);
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] capture EX " + e); }
+              }
+
+              private void LogAll(string tag)
+              {
+                  try
+                  {
+                      var sb = new StringBuilder();
+                      sb.Append("[SarahDiag] ").Append(tag);
+                      var sc = SceneManager.GetActiveScene();
+                      sb.Append(" scene=").Append(sc.name).Append("#").Append(sc.buildIndex);
+                      sb.Append(" frame=").Append(Time.frameCount).Append(" dt=").Append(Time.deltaTime.ToString("F4")).Append(" ts=").Append(Time.timeScale.ToString("F2"));
+                      sb.Append(" gfx=").Append(SystemInfo.graphicsDeviceType.ToString());
+                      sb.Append(" cs=").Append(QualitySettings.activeColorSpace.ToString());
+                      var rp = GraphicsSettings.currentRenderPipeline;
+                      sb.Append(" rp=").Append(rp == null ? "null" : rp.GetType().FullName + ":" + rp.name);
+                      var qrp = QualitySettings.renderPipeline;
+                      sb.Append(" qrp=").Append(qrp == null ? "null" : qrp.GetType().FullName + ":" + qrp.name);
+                      sb.Append(" cams=").Append(Camera.allCamerasCount);
+                      var cm = Camera.main;
+                      if (cm == null) sb.Append(" mainCam=null");
+                      else sb.Append(" mainCam=").Append(cm.name).Append(" en=").Append(cm.enabled).Append(" act=").Append(cm.isActiveAndEnabled).Append(" clear=").Append(cm.clearFlags).Append(" bg=").Append(cm.backgroundColor.ToString()).Append(" px=").Append(cm.pixelWidth).Append("x").Append(cm.pixelHeight).Append(" rt=").Append(cm.targetTexture == null ? "null" : cm.targetTexture.name);
+                      var canvases = FindObjectsOfType<Canvas>();
+                      sb.Append(" canvases=").Append(canvases.Length);
+                      for (int i = 0; i < canvases.Length && i < 6; i++)
+                      {
+                          var c = canvases[i];
+                          sb.Append(" [").Append(c.name).Append(" act=").Append(c.isActiveAndEnabled).Append(" mode=").Append(c.renderMode).Append(" order=").Append(c.sortingOrder).Append(" scale=").Append(c.scaleFactor.ToString("F2"));
+                          var rt = c.GetComponent<RectTransform>();
+                          if (rt != null) sb.Append(" rect=").Append(rt.rect.width.ToString("F0")).Append("x").Append(rt.rect.height.ToString("F0")).Append(" ls=").Append(rt.localScale.ToString("F2"));
+                          var cg = c.GetComponent<CanvasGroup>();
+                          if (cg != null) sb.Append(" cgA=").Append(cg.alpha.ToString("F2"));
+                          var crs = c.GetComponentsInChildren<CanvasRenderer>(true);
+                          int act = 0;
+                          for (int k = 0; k < crs.Length; k++) if (crs[k].gameObject.activeInHierarchy) act++;
+                          sb.Append(" cr=").Append(crs.Length).Append("/").Append(act).Append("]");
+                      }
+                      var es = EventSystem.current;
+                      sb.Append(" es=").Append(es == null ? "null" : es.name);
+                      sb.Append(" screen=").Append(Screen.width).Append("x").Append(Screen.height).Append(" ori=").Append(Screen.orientation.ToString());
+                      sb.Append(" shUI=").Append(Shader.Find("UI/Default") != null);
+                      sb.Append(" shURPLit=").Append(Shader.Find("Universal Render Pipeline/Lit") != null);
+                      sb.Append(" shTMP=").Append(Shader.Find("TextMeshPro/Distance Field") != null);
+                      Debug.Log(sb.ToString());
+                  }
+                  catch (System.Exception e)
+                  {
+                      Debug.Log("[SarahDiag] LogAll EX " + e);
+                  }
+              }
+          }
+
+          public static class SarahDiagBootstrap
+          {
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              private static void Boot()
+              {
+                  Debug.Log("[SarahDiag] AfterSceneLoad hook fired");
+                  var go = new GameObject("SarahDiagRunner");
+                  go.AddComponent<SarahDiagRunner>();
+              }
+          }
+          EOF
+          echo "--- SarahDiag.cs ---"
+          cat "$D/SarahDiag.cs"
+
       - name: Scan and fix DLL module kind (CIL Linker guard)
         run: |
           python3 - <<'PYEOF'
@@ -1267,7 +1487,7 @@ jobs:
           fi
           exit $RC
 
-      - name: Verify v31 bootstrap and orientation in built APK (hard gate)
+      - name: Verify v32 diag/bootstrap/orientation in built APK (hard gate)
         if: success()
         run: |
           set -e
@@ -1278,10 +1498,12 @@ jobs:
           unzip -l "$APK" | grep -i "global-metadata.dat"
           unzip -p "$APK" assets/bin/Data/Managed/Metadata/global-metadata.dat > /tmp/gm.dat
           ls -l /tmp/gm.dat
-          echo "--- bootstrap strings in APK metadata ---"
-          strings /tmp/gm.dat | grep -E "SarahBootstrap|SarahOrientation|DeviceBootstrap" | head -10 || true
+          echo "--- bootstrap/diag strings in APK metadata ---"
+          strings /tmp/gm.dat | grep -E "SarahBootstrap|SarahOrientation|DeviceBootstrap|SarahDiag" | head -20 || true
           strings /tmp/gm.dat | grep -q "SarahBootstrapHelper"
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
+          strings /tmp/gm.dat | grep -q "SarahDiagRunner"
+          strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
           echo "--- AndroidManifest orientation ---"
           unzip -p "$APK" AndroidManifest.xml > /tmp/am.bin
           ls -l /tmp/am.bin
@@ -1290,7 +1512,7 @@ jobs:
           for s in ('sensorLandscape', 'landscape', 'fullSensor', 'portrait', 'unspecified'):
               print('manifest contains %-16s utf8=%s utf16le=%s' % (s, (s.encode() in data), (s.encode('utf-16-le') in data)))
           PYEOF
-          echo "V31_CHECK=OK: SarahBootstrapHelper + SarahOrientationHelper are compiled into this APK"
+          echo "V32_CHECK=OK: SarahDiagRunner + SarahDiagBootstrap + SarahBootstrapHelper + SarahOrientationHelper are compiled into this APK"
 
       - name: Upload APK
         if: always()
