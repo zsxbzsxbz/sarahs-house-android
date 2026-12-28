@@ -52,7 +52,8 @@ jobs:
 
       - name: Download AssetRipper 2.0.0
         run: |
-          curl -fL --retry 5 -o ar.tar.xz https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz
+          cd work
+          curl -fL --retry 5 -o ar.tar.xz "https://github.com/AssetRipper/AssetRipper/releases/download/2.0.0/AssetRipper_linux_x64.tar.xz"
           mkdir -p ar
           tar -xJf ar.tar.xz -C ar
           chmod +x ar/AssetRipper.GUI.Free
