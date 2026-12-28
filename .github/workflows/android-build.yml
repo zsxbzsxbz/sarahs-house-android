@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V38-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V38B-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -681,7 +681,7 @@ jobs:
               private static string ShDesc(Shader sh)
               {
                   if (sh == null) return "null";
-                  return sh.name + "(sup=" + sh.isSupported + ",pass=" + sh.passCount + ",sub=" + sh.subshaderCount + ")";
+                  return sh.name + "(sup=" + sh.isSupported + ",pass=" + sh.passCount + ",sub=" + (GetProp(sh, "subshaderCount") == null ? "?" : GetProp(sh, "subshaderCount").ToString()) + ")";
               }
 
               private void LogShaders(string tag)
@@ -754,7 +754,7 @@ jobs:
                               var d = objs[i];
                               sb2.Append(" | urd=").Append(d.name);
                               var ppd = GetField(d, "postProcessData");
-                              sb2.Append(" ppd=").Append(ppd == null ? "NULL" : ppd.name);
+                              sb2.Append(" ppd=").Append(ppd == null ? "NULL" : (ppd is UnityEngine.Object ? ((UnityEngine.Object)ppd).name : "?"));
                               if (ppd != null)
                               {
                                   var shs = GetField(ppd, "shaders");
@@ -863,7 +863,7 @@ jobs:
                                       sb.Append(":ftex=").Append(ft == null ? "null" : (ft.width + "x" + ft.height + ":" + (ft2 != null ? ft2.format.ToString() : "?")));
                                   }
                                   var gen = txt.cachedTextGenerator;
-                                  sb.Append(":genV=").Append(gen == null ? -1 : gen.vertexCount);
+                                  sb.Append(":genV=").Append(gen == null ? "?" : (GetProp(gen, "vertexCount") == null ? "?" : GetProp(gen, "vertexCount").ToString()));
                                   sb.Append(":col=").Append(txt.color.r.ToString("F2") + "," + txt.color.g.ToString("F2") + "," + txt.color.b.ToString("F2") + "," + txt.color.a.ToString("F2"));
                               }
                               else if (img != null)
@@ -2228,7 +2228,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V38-STAMP"; then echo "V38_STAMP=OK (SARAH-V38-STAMP found in APK global-metadata.dat)"; else echo "V38_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V38B-STAMP"; then echo "V38B_STAMP=OK (SARAH-V38B-STAMP found in APK global-metadata.dat)"; else echo "V38B_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
