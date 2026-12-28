@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V39-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V40-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -1150,6 +1150,66 @@ jobs:
                       }
                       catch { }
                   }
+              }
+          }
+
+          public static class SarahOverlayFix
+          {
+              private static bool hooked;
+
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              private static void Boot()
+              {
+                  try
+                  {
+                      Debug.Log("[SarahOverlayFix] boot");
+                      if (!hooked)
+                      {
+                          hooked = true;
+                          SceneManager.sceneLoaded += OnSceneLoaded;
+                      }
+                      Apply();
+                      var go = new GameObject("SarahOverlayFixWatcher");
+                      UnityEngine.Object.DontDestroyOnLoad(go);
+                      go.AddComponent<SarahOverlayWatcher>();
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahOverlayFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private static void OnSceneLoaded(Scene sc, LoadSceneMode mode)
+              {
+                  try { Apply(); } catch { }
+              }
+
+              public static void Apply()
+              {
+                  try
+                  {
+                      var cs = UnityEngine.Object.FindObjectsOfType<Canvas>(true);
+                      int n = 0;
+                      for (int i = 0; i < cs.Length; i++)
+                      {
+                          if (cs[i] != null && cs[i].renderMode != RenderMode.ScreenSpaceOverlay)
+                          {
+                              cs[i].renderMode = RenderMode.ScreenSpaceOverlay;
+                              cs[i].worldCamera = null;
+                              n++;
+                          }
+                      }
+                      if (n > 0) Debug.Log("[SarahOverlayFix] switched canvases=" + n);
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahOverlayFix] EX " + e.GetType().Name + ":" + e.Message); }
+              }
+          }
+
+          public class SarahOverlayWatcher : MonoBehaviour
+          {
+              private float next;
+              private void Update()
+              {
+                  if (Time.unscaledTime < next) return;
+                  next = Time.unscaledTime + 0.5f;
+                  SarahOverlayFix.Apply();
               }
           }
           EOF
@@ -2283,7 +2343,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V39-STAMP"; then echo "V39_STAMP=OK (SARAH-V39-STAMP found in APK global-metadata.dat)"; else echo "V39_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V40-STAMP"; then echo "V40_STAMP=OK (SARAH-V40-STAMP found in APK global-metadata.dat)"; else echo "V40_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
