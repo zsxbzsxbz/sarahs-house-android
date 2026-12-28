@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V37-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V38-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -628,8 +628,309 @@ jobs:
                       CapturePixels("diag_r1");
                       guard++;
                   }
-                  yield return new WaitForSecondsRealtime(3f);
+                  // ---- v38: MainMenu diagnostics + experiments ----
+                  yield return new WaitForSecondsRealtime(2f);
+                  LogAll("v38a");
+                  LogShaders("v38sh");
+                  LogPP("v38pp");
+                  LogUI("v38ui");
+                  yield return new WaitForSecondsRealtime(1f);
+                  LogAll("v38b");
+                  Capture("diag_s2");
+                  CapturePixels("diag_r2");
+                  int nPost = TryDisablePost();
+                  Debug.Log("[SarahDiag] v38 TryDisablePost=" + nPost);
+                  yield return new WaitForSecondsRealtime(2f);
+                  LogAll("v38nopost");
+                  Capture("diag_s3");
+                  CapturePixels("diag_r3");
+                  int nOv = TryOverlayCanvas();
+                  Debug.Log("[SarahDiag] v38 TryOverlayCanvas=" + nOv);
+                  yield return new WaitForSecondsRealtime(2f);
+                  LogAll("v38overlay");
+                  Capture("diag_s4");
+                  CapturePixels("diag_r4");
+                  yield return new WaitForSecondsRealtime(2f);
                   LogAll("t10");
+              }
+
+              private static object GetProp(object o, string name)
+              {
+                  try
+                  {
+                      if (o == null) return null;
+                      var p = o.GetType().GetProperty(name);
+                      if (p == null) return null;
+                      return p.GetValue(o, null);
+                  }
+                  catch { return null; }
+              }
+
+              private static object GetField(object o, string name)
+              {
+                  try
+                  {
+                      if (o == null) return null;
+                      var f = o.GetType().GetField(name);
+                      if (f == null) return null;
+                      return f.GetValue(o);
+                  }
+                  catch { return null; }
+              }
+
+              private static string ShDesc(Shader sh)
+              {
+                  if (sh == null) return "null";
+                  return sh.name + "(sup=" + sh.isSupported + ",pass=" + sh.passCount + ",sub=" + sh.subshaderCount + ")";
+              }
+
+              private void LogShaders(string tag)
+              {
+                  try
+                  {
+                      var sb = new StringBuilder();
+                      sb.Append("[SarahDiag] ").Append(tag);
+                      string[] names = new string[] {
+                          "Hidden/Universal Render Pipeline/BokehDepthOfField",
+                          "Hidden/Universal Render Pipeline/SubpixelMorphologicalAntialiasing",
+                          "Hidden/Universal Render Pipeline/UberPost",
+                          "Hidden/Universal Render Pipeline/Bloom",
+                          "Hidden/Universal Render Pipeline/FinalPost",
+                          "Hidden/Universal Render Pipeline/GaussianDepthOfField",
+                          "Hidden/Universal Render Pipeline/CameraMotionBlur",
+                          "Hidden/Universal Render Pipeline/PaniniProjection",
+                          "Hidden/Universal Render Pipeline/StopNaN",
+                          "Hidden/Universal Render Pipeline/EASU",
+                          "Hidden/Universal Render Pipeline/ScalingSetup",
+                          "Hidden/Universal Render Pipeline/LensFlareDataDriven",
+                          "UI/Default",
+                          "TextMeshPro/Distance Field",
+                          "TextMeshPro/Mobile/Distance Field"
+                      };
+                      for (int i = 0; i < names.Length; i++)
+                      {
+                          var sh = Shader.Find(names[i]);
+                          int k = names[i].LastIndexOf('/');
+                          sb.Append(" | ").Append(names[i].Substring(k + 1)).Append("=").Append(ShDesc(sh));
+                      }
+                      Debug.Log(sb.ToString());
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogShaders EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private void LogPP(string tag)
+              {
+                  var sb = new StringBuilder();
+                  sb.Append("[SarahDiag] ").Append(tag);
+                  try
+                  {
+                      var rp = GraphicsSettings.currentRenderPipeline;
+                      sb.Append(" rpType=").Append(rp == null ? "null" : rp.GetType().FullName);
+                      if (rp != null)
+                      {
+                          string[] fn = new string[] { "msaaSampleCount", "renderScale", "supportsHDR", "shadowDistance", "supportsCameraDepthTexture", "supportsCameraOpaqueTexture" };
+                          for (int i = 0; i < fn.Length; i++)
+                          {
+                              var v = GetProp(rp, fn[i]);
+                              sb.Append(" ").Append(fn[i]).Append("=").Append(v == null ? "?" : v.ToString());
+                          }
+                      }
+                  }
+                  catch (System.Exception e) { sb.Append(" rpEX=").Append(e.GetType().Name); }
+                  Debug.Log(sb.ToString());
+
+                  try
+                  {
+                      var sb2 = new StringBuilder();
+                      sb2.Append("[SarahDiag] ").Append(tag).Append("pp");
+                      var urdType = System.Type.GetType("UnityEngine.Rendering.Universal.UniversalRendererData, Unity.RenderPipelines.Universal.Runtime");
+                      sb2.Append(" urdType=").Append(urdType == null ? "NULL" : "ok");
+                      if (urdType != null)
+                      {
+                          var objs = Resources.FindObjectsOfTypeAll(urdType);
+                          sb2.Append(" urdCount=").Append(objs == null ? -1 : objs.Length);
+                          for (int i = 0; objs != null && i < objs.Length && i < 4; i++)
+                          {
+                              var d = objs[i];
+                              sb2.Append(" | urd=").Append(d.name);
+                              var ppd = GetField(d, "postProcessData");
+                              sb2.Append(" ppd=").Append(ppd == null ? "NULL" : ppd.name);
+                              if (ppd != null)
+                              {
+                                  var shs = GetField(ppd, "shaders");
+                                  if (shs == null) sb2.Append(" shaders=NULL");
+                                  else
+                                  {
+                                      var fs = shs.GetType().GetFields();
+                                      for (int k = 0; k < fs.Length; k++)
+                                      {
+                                          var sh = fs[k].GetValue(shs) as Shader;
+                                          sb2.Append(" ").Append(fs[k].Name).Append("=").Append(sh == null ? "null" : (sh.name + ":" + (sh.isSupported ? "ok" : "UNSUP") + ":" + sh.passCount));
+                                      }
+                                  }
+                                  var texs = GetField(ppd, "textures");
+                                  if (texs != null)
+                                  {
+                                      var sf = texs.GetType().GetField("smaaAreaTex");
+                                      var st = texs.GetType().GetField("smaaSearchTex");
+                                      sb2.Append(" smaaAreaTex=").Append(sf == null || sf.GetValue(texs) == null ? "null" : "ok");
+                                      sb2.Append(" smaaSearchTex=").Append(st == null || st.GetValue(texs) == null ? "null" : "ok");
+                                  }
+                              }
+                              var feats = GetProp(d, "rendererFeatures") as System.Collections.IList;
+                              sb2.Append(" feats=").Append(feats == null ? -1 : feats.Count);
+                              if (feats != null)
+                              {
+                                  for (int k = 0; k < feats.Count && k < 12; k++)
+                                  {
+                                      var f = feats[k];
+                                      if (f == null) { sb2.Append(" f").Append(k).Append("=null"); continue; }
+                                      sb2.Append(" f").Append(k).Append("=").Append(f.GetType().Name).Append(":").Append(GetProp(f, "isActive"));
+                                  }
+                              }
+                          }
+                      }
+                      Debug.Log(sb2.ToString());
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogPP2 EX " + e.GetType().Name + ":" + e.Message); }
+
+                  try
+                  {
+                      var sb3 = new StringBuilder();
+                      sb3.Append("[SarahDiag] ").Append(tag).Append("cam");
+                      var acdType = System.Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime");
+                      sb3.Append(" acdType=").Append(acdType == null ? "NULL" : "ok");
+                      var cams = UnityEngine.Object.FindObjectsOfType<Camera>();
+                      for (int i = 0; i < cams.Length; i++)
+                      {
+                          var c = cams[i];
+                          sb3.Append(" | ").Append(c.name).Append(":en=").Append(c.enabled ? 1 : 0).Append(":act=").Append(c.isActiveAndEnabled ? 1 : 0).Append(":dep=").Append(c.depth.ToString("F0")).Append(":tgt=").Append(c.targetTexture == null ? "null" : c.targetTexture.name);
+                          if (acdType != null)
+                          {
+                              var acd = c.GetComponent(acdType);
+                              if (acd == null) sb3.Append(":acd=null");
+                              else
+                              {
+                                  sb3.Append(":post=").Append(GetProp(acd, "renderPostProcessing"));
+                                  sb3.Append(":aa=").Append(GetProp(acd, "antialiasing"));
+                                  sb3.Append(":rt=").Append(GetProp(acd, "renderType"));
+                                  sb3.Append(":sh=").Append(GetProp(acd, "renderShadows"));
+                                  var stk = GetProp(acd, "cameraStack");
+                                  sb3.Append(":stk=").Append(stk == null ? -1 : ((System.Collections.ICollection)stk).Count);
+                              }
+                          }
+                      }
+                      Debug.Log(sb3.ToString());
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogPP3 EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private void LogUI(string tag)
+              {
+                  try
+                  {
+                      var crs = UnityEngine.Object.FindObjectsOfType<CanvasRenderer>();
+                      Debug.Log("[SarahDiag] " + tag + " crCount=" + crs.Length);
+                      int n = 0;
+                      for (int i = 0; i < crs.Length && n < 48; i++)
+                      {
+                          var cr = crs[i];
+                          var go = cr.gameObject;
+                          var sb = new StringBuilder();
+                          sb.Append("[SarahDiag] ").Append(tag).Append(" c").Append(n).Append("=").Append(go.name);
+                          try
+                          {
+                              var rt = go.GetComponent<RectTransform>();
+                              if (rt != null)
+                              {
+                                  sb.Append(":r(").Append(rt.rect.width.ToString("F0")).Append("x").Append(rt.rect.height.ToString("F0")).Append(")@(")
+                                    .Append(rt.position.x.ToString("F0")).Append(",").Append(rt.position.y.ToString("F0")).Append(")");
+                              }
+                              var txt = go.GetComponent<UnityEngine.UI.Text>();
+                              var img = go.GetComponent<UnityEngine.UI.Image>();
+                              var tmp = go.GetComponent<TMPro.TMP_Text>();
+                              if (txt != null)
+                              {
+                                  sb.Append(":TEXT=").Append(txt.text == null ? "<null>" : txt.text.Replace("\n", "\\n"));
+                                  sb.Append(":fs").Append(txt.fontSize);
+                                  var f = txt.font;
+                                  sb.Append(":font=").Append(f == null ? "NULL" : (f.name + ":" + f.dynamic + ":" + f.fontSize.ToString("F0")));
+                                  if (f != null)
+                                  {
+                                      var fm = f.material;
+                                      var ft = fm == null ? null : fm.mainTexture;
+                                      var ft2 = ft as Texture2D;
+                                      sb.Append(":ftex=").Append(ft == null ? "null" : (ft.width + "x" + ft.height + ":" + (ft2 != null ? ft2.format.ToString() : "?")));
+                                  }
+                                  var gen = txt.cachedTextGenerator;
+                                  sb.Append(":genV=").Append(gen == null ? -1 : gen.vertexCount);
+                                  sb.Append(":col=").Append(txt.color.r.ToString("F2") + "," + txt.color.g.ToString("F2") + "," + txt.color.b.ToString("F2") + "," + txt.color.a.ToString("F2"));
+                              }
+                              else if (img != null)
+                              {
+                                  sb.Append(":IMG sprite=").Append(img.sprite == null ? "NULL" : img.sprite.name).Append(":type=").Append(img.type).Append(":col=").Append(img.color.r.ToString("F2") + "," + img.color.g.ToString("F2") + "," + img.color.b.ToString("F2") + "," + img.color.a.ToString("F2"));
+                                  if (img.sprite != null && img.sprite.texture != null) sb.Append(":tex=").Append(img.sprite.texture.width + "x" + img.sprite.texture.height + ":" + img.sprite.texture.format);
+                              }
+                              else if (tmp != null)
+                              {
+                                  sb.Append(":TMP fs=").Append(tmp.fontSize).Append(":vtx=").Append(tmp.mesh == null ? -1 : tmp.mesh.vertexCount);
+                              }
+                              else sb.Append(":OTHER");
+                              sb.Append(":a=").Append(cr.GetAlpha().ToString("F2")).Append(":cull=").Append(cr.cull ? 1 : 0).Append(":go=").Append(go.activeInHierarchy ? 1 : 0);
+                          }
+                          catch (System.Exception e2) { sb.Append(":EX=").Append(e2.GetType().Name); }
+                          Debug.Log(sb.ToString());
+                          n++;
+                      }
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogUI EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private int TryDisablePost()
+              {
+                  int n = 0;
+                  try
+                  {
+                      var acdType = System.Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime");
+                      var cams = UnityEngine.Object.FindObjectsOfType<Camera>();
+                      for (int i = 0; i < cams.Length; i++)
+                      {
+                          var c = cams[i];
+                          c.allowMSAA = false;
+                          if (acdType == null) continue;
+                          var acd = c.GetComponent(acdType);
+                          if (acd == null) continue;
+                          var p = acdType.GetProperty("renderPostProcessing");
+                          if (p != null && p.CanWrite) { p.SetValue(acd, false, null); n++; }
+                          var pa = acdType.GetProperty("antialiasing");
+                          if (pa != null && pa.CanWrite && pa.PropertyType.IsEnum)
+                          {
+                              try { pa.SetValue(acd, System.Enum.Parse(pa.PropertyType, "None"), null); } catch { }
+                          }
+                      }
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] TryDisablePost EX " + e.GetType().Name + ":" + e.Message); }
+                  return n;
+              }
+
+              private int TryOverlayCanvas()
+              {
+                  int n = 0;
+                  try
+                  {
+                      var cs = UnityEngine.Object.FindObjectsOfType<Canvas>();
+                      for (int i = 0; i < cs.Length; i++)
+                      {
+                          if (cs[i].renderMode != RenderMode.ScreenSpaceOverlay)
+                          {
+                              cs[i].renderMode = RenderMode.ScreenSpaceOverlay;
+                              cs[i].worldCamera = null;
+                              n++;
+                          }
+                      }
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahDiag] TryOverlayCanvas EX " + e.GetType().Name + ":" + e.Message); }
+                  return n;
               }
 
               private void Capture(string name)
@@ -1927,7 +2228,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V37-STAMP"; then echo "V37_STAMP=OK (SARAH-V37-STAMP found in APK global-metadata.dat)"; else echo "V37_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V38-STAMP"; then echo "V38_STAMP=OK (SARAH-V38-STAMP found in APK global-metadata.dat)"; else echo "V38_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
