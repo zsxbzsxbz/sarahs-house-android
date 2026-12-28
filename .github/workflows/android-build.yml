@@ -590,7 +590,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V35-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V36-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -705,6 +705,38 @@ jobs:
                       sb.Append(" img=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Image>().Length);
                       sb.Append(" utxt=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Text>().Length);
                       sb.Append(" ttmp=").Append(UnityEngine.Object.FindObjectsOfType<TMPro.TMP_Text>().Length);
+                      try
+                      {
+                          var tts = UnityEngine.Object.FindObjectsOfType<TMPro.TMP_Text>();
+                          if (tts != null && tts.Length > 0)
+                          {
+                              var tf = tts[0].font;
+                              if (tf == null) sb.Append(" tmpFont=NULL");
+                              else
+                              {
+                                  var at = tf.atlasTextures;
+                                  string ad = "null";
+                                  if (at != null && at.Length > 0 && at[0] != null) ad = at[0].width + "x" + at[0].height + ":" + at[0].format;
+                                  else if (at != null) ad = "len" + at.Length;
+                                  var tm = tts[0].fontSharedMaterial;
+                                  sb.Append(" tmpFont=").Append(tf.name).Append(" pop=").Append(tf.atlasPopulationMode).Append(" atlas=").Append(ad);
+                                  sb.Append(" srcFont=").Append(tf.sourceFontFile == null ? "null" : tf.sourceFontFile.name);
+                                  sb.Append(" mat=").Append(tm == null ? "null" : tm.name).Append(" sh=").Append(tm == null || tm.shader == null ? "null" : tm.shader.name);
+                                  sb.Append(" mtex=").Append(tm == null || tm.mainTexture == null ? "null" : tm.mainTexture.width + "x" + tm.mainTexture.height);
+                              }
+                          }
+                      }
+                      catch (System.Exception te) { sb.Append(" tmpDiagEX=").Append(te.GetType().Name); }
+                      try
+                      {
+                          var vmgr = VolumeManager.instance;
+                          var barr = vmgr.baseComponentTypeArray;
+                          int hdc = 0;
+                          if (barr != null) foreach (var vt in barr) if (vt != null && vt.Assembly.GetName().Name.IndexOf("HighDefinition") >= 0) hdc++;
+                          sb.Append(" volTypes=").Append(barr == null ? -1 : barr.Length).Append(" volHD=").Append(hdc);
+                          sb.Append(" volStack=").Append(vmgr.stack == null ? "null" : "ok");
+                      }
+                      catch (System.Exception ve) { sb.Append(" volEX=").Append(ve.GetType().Name).Append(":").Append(ve.Message != null && ve.Message.Length > 60 ? ve.Message.Substring(0, 60) : ve.Message); }
                       sb.Append(" esN=").Append(UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.EventSystem>().Length);
                       sb.Append(" uiAsm=").Append(typeof(UnityEngine.UI.CanvasScaler).Assembly.FullName);
                       var es = EventSystem.current;
@@ -1414,6 +1446,47 @@ jobs:
           dump_asmdef_refs('urp', B + '/com.unity.render-pipelines.universal/Runtime/Unity.RenderPipelines.Universal.Runtime.asmdef')
           dump_asmdef_refs('ugui', B + '/com.unity.ugui/Runtime/UnityEngine.UI.asmdef')
 
+          # ---- v36: scrub dummy (AssetRipper HDRP shell) VolumeComponent types out of Core ----
+          def _v36_patch():
+              p1 = B + '/com.unity.render-pipelines.core/Runtime/Volume/VolumeManager.cs'
+              p2 = B + '/com.unity.render-pipelines.core/Runtime/Volume/VolumeStack.cs'
+              if not os.path.exists(p1):
+                  print('v36 patch: VolumeManager.cs NOT FOUND', p1); return
+              s1 = open(p1, encoding='utf-8').read()
+              if 'SARAH_V36_FILTER' in s1:
+                  print('v36 patch: VolumeManager already patched')
+              else:
+                  i = s1.find('GetAllTypesDerivedFrom<VolumeComponent>()')
+                  if i < 0:
+                      print('v36 patch: ANCHOR1 NOT FOUND in VolumeManager.cs')
+                  else:
+                      j = s1.find(';', i)
+                      ins = ('\n            // SARAH_V36_FILTER: ignore VolumeComponent types from dummy assemblies (HDRP stubs have null parameters)\n'
+                             '            baseComponentTypeArray = baseComponentTypeArray.Where(t => t.Assembly.GetName().Name.IndexOf("HighDefinition", System.StringComparison.OrdinalIgnoreCase) < 0).ToArray();')
+                      s1 = s1[:j + 1] + ins + s1[j + 1:]
+                      k = s1.find('var state = stack.GetComponent(component.GetType());')
+                      if k >= 0:
+                          seg = 'var state = stack.GetComponent(component.GetType());'
+                          s1 = s1[:k] + seg + '\n                if (state == null) continue; // SARAH_V36_NULLSAFE' + s1[k + len(seg):]
+                          print('v36 patch: OverrideData null-state guard inserted')
+                      else:
+                          print('v36 patch: WARN OverrideData anchor missing')
+                      open(p1, 'w', encoding='utf-8').write(s1)
+                      print('v36 patch: VolumeManager.cs patched (len=%d)' % len(s1))
+              if not os.path.exists(p2):
+                  print('v36 patch: VolumeStack.cs NOT FOUND', p2); return
+              s2 = open(p2, encoding='utf-8').read()
+              if 'SARAH_V36_NULLSAFE' in s2:
+                  print('v36 patch: VolumeStack already patched'); return
+              a = s2.find('foreach (var defaultVolumeComponent in componentDefaultStates)')
+              if a < 0:
+                  print('v36 patch: ANCHOR2 NOT FOUND in VolumeStack.cs'); return
+              b = s2.find('{', a)
+              g = '\n                if (defaultVolumeComponent == null || defaultVolumeComponent.parameters == null) continue; // SARAH_V36_NULLSAFE'
+              s2 = s2[:b + 1] + g + s2[b + 1:]
+              open(p2, 'w', encoding='utf-8').write(s2)
+              print('v36 patch: VolumeStack.cs Reload null-guard inserted')
+          _v36_patch()
           r = []
           r.append(compile_asm('Unity.RenderPipelines.Core.Runtime',
                                B + '/com.unity.render-pipelines.core/Runtime', CORE_DEFS, True))
@@ -1762,7 +1835,8 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V35-STAMP"; then echo "V35_STAMP=OK (SARAH-V35-STAMP found in APK global-metadata.dat)"; else echo "V35_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V36-STAMP"; then echo "V36_STAMP=OK (SARAH-V36-STAMP found in APK global-metadata.dat)"; else echo "V36_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
           echo "--- AndroidManifest orientation ---"
