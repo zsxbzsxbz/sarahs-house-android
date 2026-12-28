@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V38B-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V39-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -622,35 +622,20 @@ jobs:
                       Debug.Log("[SarahDiag] forcing LoadScene(1) from " + sc.name + "#" + sc.buildIndex);
                       try { SceneManager.LoadScene(1); }
                       catch (System.Exception e) { Debug.Log("[SarahDiag] LoadScene(1) EX " + e); }
-                      yield return new WaitForSecondsRealtime(3f);
+                      yield return new WaitForSecondsRealtime(4f);
                       LogAll("afterLoad1");
+                      LogShaders("v39sh");
+                      LogPP("v39pp");
+                      LogUI("v39ui");
                       Capture("diag_s1");
                       CapturePixels("diag_r1");
+                      yield return new WaitForSecondsRealtime(3f);
+                      LogAll("v39b");
+                      Capture("diag_s2");
+                      CapturePixels("diag_r2");
                       guard++;
                   }
-                  // ---- v38: MainMenu diagnostics + experiments ----
-                  yield return new WaitForSecondsRealtime(2f);
-                  LogAll("v38a");
-                  LogShaders("v38sh");
-                  LogPP("v38pp");
-                  LogUI("v38ui");
-                  yield return new WaitForSecondsRealtime(1f);
-                  LogAll("v38b");
-                  Capture("diag_s2");
-                  CapturePixels("diag_r2");
-                  int nPost = TryDisablePost();
-                  Debug.Log("[SarahDiag] v38 TryDisablePost=" + nPost);
-                  yield return new WaitForSecondsRealtime(2f);
-                  LogAll("v38nopost");
-                  Capture("diag_s3");
-                  CapturePixels("diag_r3");
-                  int nOv = TryOverlayCanvas();
-                  Debug.Log("[SarahDiag] v38 TryOverlayCanvas=" + nOv);
-                  yield return new WaitForSecondsRealtime(2f);
-                  LogAll("v38overlay");
-                  Capture("diag_s4");
-                  CapturePixels("diag_r4");
-                  yield return new WaitForSecondsRealtime(2f);
+                  yield return new WaitForSecondsRealtime(3f);
                   LogAll("t10");
               }
 
@@ -1095,6 +1080,76 @@ jobs:
                   Debug.Log("[SarahDiag] AfterSceneLoad hook fired");
                   var go = new GameObject("SarahDiagRunner");
                   go.AddComponent<SarahDiagRunner>();
+              }
+          }
+
+          public static class SarahRenderFix
+          {
+              private static System.Type acdType;
+              private static bool hooked;
+
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              private static void Boot()
+              {
+                  try
+                  {
+                      acdType = System.Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime");
+                      Debug.Log("[SarahRenderFix] boot acdType=" + (acdType == null ? "NULL" : "ok") + " hooked=" + hooked);
+                      if (!hooked)
+                      {
+                          hooked = true;
+                          Camera.onPreCull += OnPreCull;
+                          SceneManager.sceneLoaded += OnSceneLoaded;
+                      }
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahRenderFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+                  ApplyAll();
+              }
+
+              private static void OnPreCull(Camera cam)
+              {
+                  try { Apply(cam); } catch { }
+              }
+
+              private static void OnSceneLoaded(Scene sc, LoadSceneMode mode)
+              {
+                  try { ApplyAll(); } catch { }
+              }
+
+              private static void ApplyAll()
+              {
+                  try
+                  {
+                      var cams = UnityEngine.Object.FindObjectsOfType<Camera>();
+                      for (int i = 0; i < cams.Length; i++) Apply(cams[i]);
+                  }
+                  catch { }
+              }
+
+              private static void Apply(Camera cam)
+              {
+                  if (cam == null) return;
+                  if (cam.allowMSAA) cam.allowMSAA = false;
+                  if (acdType == null) return;
+                  var acd = cam.GetComponent(acdType);
+                  if (acd == null) return;
+                  var p = acdType.GetProperty("renderPostProcessing");
+                  if (p != null && p.CanWrite)
+                  {
+                      object v = p.GetValue(acd, null);
+                      bool off = (v is bool) && ((bool)v == false);
+                      if (!off) p.SetValue(acd, false, null);
+                  }
+                  var pa = acdType.GetProperty("antialiasing");
+                  if (pa != null && pa.CanWrite && pa.PropertyType.IsEnum)
+                  {
+                      try
+                      {
+                          var none = System.Enum.Parse(pa.PropertyType, "None");
+                          if (!object.Equals(pa.GetValue(acd, null), none)) pa.SetValue(acd, none, null);
+                      }
+                      catch { }
+                  }
               }
           }
           EOF
@@ -1961,7 +2016,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /mnt/work/proj/ExportedProject/Library
-          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v3
 
       - name: Prune stale Library caches before build (free ~4G)
         continue-on-error: true
@@ -2228,7 +2283,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V38B-STAMP"; then echo "V38B_STAMP=OK (SARAH-V38B-STAMP found in APK global-metadata.dat)"; else echo "V38B_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V39-STAMP"; then echo "V39_STAMP=OK (SARAH-V39-STAMP found in APK global-metadata.dat)"; else echo "V39_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
@@ -2257,10 +2312,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Prune Library before cache save (v39 - drop stale player cache, log sizes)
+        if: success() && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          P=/mnt/work/proj/ExportedProject/Library
+          echo "--- Library sizes before prune (MB) ---"
+          du -sm "$P"/* 2>/dev/null | sort -rn | head -25 || true
+          rm -rf "$P/PlayerDataCache" "$P/BuildPlayerData" "$P/LastBuild.buildreport" 2>/dev/null || true
+          echo "--- Library sizes after prune (MB) ---"
+          du -sm "$P"/* 2>/dev/null | sort -rn | head -25 || true
+          du -sm "$P" 2>/dev/null || true
+
       - name: Save Unity Library cache (IL2CPP ARM64)
-        if: always() && steps.cache.outputs.cache-hit != 'true'
+        if: success() && steps.cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: /mnt/work/proj/ExportedProject/Library
-          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v2
+          key: unity-library-il2cpp-arm64-${{ env.EXPORT_RUN_ID }}-v3
