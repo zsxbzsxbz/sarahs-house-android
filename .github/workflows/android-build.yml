@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V40-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V41-STAMP-20261229";
 
               private IEnumerator Start()
               {
@@ -1210,6 +1210,75 @@ jobs:
                   if (Time.unscaledTime < next) return;
                   next = Time.unscaledTime + 0.5f;
                   SarahOverlayFix.Apply();
+                  SarahInputFix.Apply();
+              }
+          }
+
+          public static class SarahInputFix
+          {
+              private static bool hooked;
+              private static readonly System.Collections.Generic.HashSet<int> failed = new System.Collections.Generic.HashSet<int>();
+
+              [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+              private static void Boot()
+              {
+                  try
+                  {
+                      Debug.Log("[SarahInputFix] boot");
+                      if (!hooked) { hooked = true; SceneManager.sceneLoaded += OnSceneLoaded; }
+                      Apply();
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahInputFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private static void OnSceneLoaded(Scene sc, LoadSceneMode mode) { try { Apply(); } catch { } }
+
+              public static void Apply()
+              {
+                  try
+                  {
+                      var ess = UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.EventSystem>(true);
+                      for (int i = 0; i < ess.Length; i++)
+                      {
+                          var es = ess[i];
+                          if (es == null) continue;
+                          if (es.currentInputModule != null) continue;
+                          int id = es.GetInstanceID();
+                          if (failed.Contains(id)) continue;
+
+                          var comps = es.gameObject.GetComponents<Component>();
+                          var sb = new StringBuilder("[SarahInputFix] ").Append(es.name).Append(" act=").Append(es.gameObject.activeInHierarchy).Append(" comps=").Append(comps.Length);
+                          int baseMods = 0;
+                          for (int k = 0; k < comps.Length; k++)
+                          {
+                              var c = comps[k];
+                              if (c == null) { sb.Append(" | NULL"); continue; }
+                              var b = c as Behaviour;
+                              sb.Append(" | ").Append(c.GetType().Name).Append(b == null ? "" : (b.enabled ? ":on" : ":off"));
+                              if (c is UnityEngine.EventSystems.BaseInputModule) baseMods++;
+                          }
+                          Debug.Log(sb.ToString());
+
+                          var mods = es.gameObject.GetComponents<UnityEngine.EventSystems.BaseInputModule>();
+                          for (int k = 0; k < mods.Length; k++)
+                          {
+                              if (mods[k] != null && !mods[k].enabled) { mods[k].enabled = true; Debug.Log("[SarahInputFix] enabled " + mods[k].GetType().Name); }
+                          }
+                          if (baseMods == 0)
+                          {
+                              try
+                              {
+                                  var sim = es.gameObject.AddComponent<UnityEngine.EventSystems.StandaloneInputModule>();
+                                  Debug.Log("[SarahInputFix] added StandaloneInputModule=" + (sim != null));
+                              }
+                              catch (System.Exception ae) { Debug.Log("[SarahInputFix] add EX " + ae.GetType().Name + ":" + ae.Message); }
+                          }
+                          es.UpdateModules();
+                          Debug.Log("[SarahInputFix] after: currentInputModule=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
+                          if (es.currentInputModule == null) failed.Add(id);
+                      }
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahInputFix] EX " + e.GetType().Name + ":" + e.Message); }
               }
           }
           EOF
@@ -2343,7 +2412,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V40-STAMP"; then echo "V40_STAMP=OK (SARAH-V40-STAMP found in APK global-metadata.dat)"; else echo "V40_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V41-STAMP"; then echo "V41_STAMP=OK (SARAH-V41-STAMP found in APK global-metadata.dat)"; else echo "V41_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
