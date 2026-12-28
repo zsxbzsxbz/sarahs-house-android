@@ -118,10 +118,21 @@ jobs:
         run: |
           sudo mkdir -p /mnt/work && sudo chown "$USER":"$USER" /mnt/work
           cd /mnt/work
-          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
-          echo "RUN_ID=$RUN_ID"
-          echo "EXPORT_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
+          rm -rf dl proj
+          mkdir -p dl
+          if gh release download exported-project --repo "$GITHUB_REPOSITORY" --pattern UnityProject.zip -D dl --clobber; then
+            echo "EXPORT_SRC=release:exported-project"
+          else
+            echo "WARN: release asset unavailable -> fallback to newest export run artifact"
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow export-unity-project.yml --limit 1 --json databaseId -q '.[0].databaseId')
+            echo "RUN_ID=$RUN_ID"
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n unity-project -D dl
+            echo "EXPORT_SRC=artifact:run$RUN_ID"
+          fi
+          ls -lh dl/UnityProject.zip
+          ZID=$(sha256sum dl/UnityProject.zip | cut -c1-12)
+          echo "EXPORT_RUN_ID=$ZID" >> "$GITHUB_ENV"
+          echo "EXPORT_SHA12=$ZID"
           mkdir -p proj
           unzip -q dl/UnityProject.zip 'ExportedProject/*' -d proj
           rm -rf dl
