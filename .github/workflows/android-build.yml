@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V36-STAMP-20261228";
+              public const string BuildStamp = "SARAH-V37-STAMP-20261228";
 
               private IEnumerator Start()
               {
@@ -738,6 +738,26 @@ jobs:
                           }
                       }
                       catch (System.Exception te) { sb.Append(" tmpDiagEX=").Append(te.GetType().Name); }
+                      try
+                      {
+                          var tts2 = UnityEngine.Object.FindObjectsOfType<TMPro.TMP_Text>();
+                          for (int ti = 0; ti < tts2.Length && ti < 3; ti++)
+                          {
+                              var tt = tts2[ti];
+                              sb.Append(" tt").Append(ti).Append("=").Append(tt.name);
+                              sb.Append(":en").Append(tt.enabled ? 1 : 0).Append(":go").Append(tt.gameObject.activeInHierarchy ? 1 : 0);
+                              string s0 = tt.text;
+                              sb.Append(":len").Append(s0 == null ? -1 : s0.Length);
+                              sb.Append(":fs").Append(tt.fontSize.ToString("F0"));
+                              Color col = tt.color;
+                              sb.Append(":col").Append(col.r.ToString("F2")).Append(",").Append(col.g.ToString("F2")).Append(",").Append(col.b.ToString("F2")).Append(",").Append(col.a.ToString("F2"));
+                              var mh = tt.mesh;
+                              sb.Append(":vtx").Append(mh == null ? -1 : mh.vertexCount);
+                              var cr2 = tt.canvasRenderer;
+                              sb.Append(":crA").Append(cr2 == null ? -1f : cr2.GetAlpha()).Append(":fontNull").Append(tt.font == null ? 1 : 0);
+                          }
+                      }
+                      catch (System.Exception t2) { sb.Append(" ttDiagEX=").Append(t2.GetType().Name); }
                       try
                       {
                           var vmgr = VolumeManager.instance;
@@ -1497,7 +1517,68 @@ jobs:
               s2 = s2[:b + 1] + g + s2[b + 1:]
               open(p2, 'w', encoding='utf-8').write(s2)
               print('v36 patch: VolumeStack.cs Reload null-guard inserted')
+          def _v37_brace_end(s, j):
+              d = 0
+              while j < len(s):
+                  if s[j] == '{': d += 1
+                  elif s[j] == '}':
+                      d -= 1
+                      if d == 0: return j
+                  j += 1
+              return -1
+
+          def _v37_patch():
+              p1 = B + '/com.unity.render-pipelines.core/Runtime/Volume/VolumeManager.cs'
+              s1 = open(p1, encoding='utf-8').read()
+              if 'SARAH_V37_SCRUB' in s1:
+                  print('v37 patch: already patched')
+                  return
+              ok_scrub = False
+              a = s1.find('foreach (var type in baseComponentTypeArray)')
+              if a >= 0:
+                  b = s1.find('{', a)
+                  e = _v37_brace_end(s1, b)
+                  if e > 0:
+                      code = """
+            // SARAH_V37_SCRUB: drop VolumeComponent types from stub assemblies that have null parameters (NRE in ReplaceData)
+            for (int __v37i = m_ComponentsDefaultState.Count - 1; __v37i >= 0; __v37i--)
+            {
+                var __v37c = m_ComponentsDefaultState[__v37i];
+                bool __v37bad = (__v37c == null || __v37c.parameters == null);
+                if (!__v37bad)
+                {
+                    for (int __v37j = 0; __v37j < __v37c.parameters.Count; __v37j++)
+                    {
+                        if (__v37c.parameters[__v37j] == null) { __v37bad = true; break; }
+                    }
+                }
+                if (__v37bad)
+                {
+                    var __v37t = (__v37c == null) ? null : __v37c.GetType();
+                    m_ComponentsDefaultState.RemoveAt(__v37i);
+                    if (__v37t != null)
+                    {
+                        baseComponentTypeArray = baseComponentTypeArray.Where(x => x != __v37t).ToArray();
+                        UnityEngine.Debug.Log("[SarahV37] dropped VolumeComponent with null parameters: " + __v37t.FullName);
+                    }
+                }
+            }"""
+                      s1 = s1[:e + 1] + code + s1[e + 1:]
+                      ok_scrub = True
+              if not ok_scrub:
+                  print('v37 patch: SCRUB anchor NOT FOUND')
+              k = s1.find('var targetParam = resetParam.parameter;')
+              if k >= 0 and 'SARAH_V37_NULLSAFE' not in s1:
+                  seg = 'var targetParam = resetParam.parameter;'
+                  s1 = s1[:k + len(seg)] + '\n                if (targetParam == null) continue; // SARAH_V37_NULLSAFE' + s1[k + len(seg):]
+                  print('v37 patch: ReplaceData guard inserted')
+              else:
+                  print('v37 patch: ReplaceData anchor missing or already guarded')
+              open(p1, 'w', encoding='utf-8').write(s1)
+              print('v37 patch: VolumeManager.cs saved len=%d scrub=%s' % (len(s1), ok_scrub))
+
           _v36_patch()
+          _v37_patch()
           r = []
           r.append(compile_asm('Unity.RenderPipelines.Core.Runtime',
                                B + '/com.unity.render-pipelines.core/Runtime', CORE_DEFS, True))
@@ -1846,7 +1927,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V36-STAMP"; then echo "V36_STAMP=OK (SARAH-V36-STAMP found in APK global-metadata.dat)"; else echo "V36_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V37-STAMP"; then echo "V37_STAMP=OK (SARAH-V37-STAMP found in APK global-metadata.dat)"; else echo "V37_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
