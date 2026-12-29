@@ -665,7 +665,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V45-STAMP-20261229";
+              public const string BuildStamp = "SARAH-V46-STAMP-20261229";
 
               private IEnumerator Start()
               {
@@ -1297,7 +1297,7 @@ jobs:
               {
                   try
                   {
-                      SarahFileLog.L("[SarahInputFix] boot v43 file=" + SarahFileLog.FilePath);
+                      SarahFileLog.L("[SarahInputFix] boot v46 file=" + SarahFileLog.FilePath);
                       if (!hooked) { hooked = true; SceneManager.sceneLoaded += OnSceneLoaded; }
                       Apply();
                   }
@@ -1491,6 +1491,18 @@ jobs:
                       }
 
                       if (step == 0 || step == 3 || step == 4 || step == 5 || step == 6) AuditGraphics(tg);
+
+                      if (step == 0 || step == 1)
+                      {
+                          try
+                          {
+                              var dg = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Graphic>(true);
+                              for (int di = 0; di < dg.Length; di++) { if (dg[di] != null) dg[di].SetAllDirty(); }
+                              UnityEngine.Canvas.ForceUpdateCanvases();
+                              SarahFileLog.L("[SarahInputFix] dirtyKick " + tg + " n=" + dg.Length);
+                          }
+                          catch (System.Exception kx) { SarahFileLog.L("[SarahInputFix] dirtyKick EX " + kx.GetType().Name + ":" + kx.Message); }
+                      }
 
                       if (step == 0)
                       {
@@ -1691,7 +1703,7 @@ jobs:
                               var s2 = scs[i];
                               if (s2 == null) continue;
                               var cv = s2.GetComponent<Canvas>();
-                              SarahFileLog.L("[SarahInputFix] cscaler " + tag + " " + PathOf(s2.transform) + " mode=" + s2.uiScaleMode + " ref=" + s2.referenceResolution.x + "x" + s2.referenceResolution.y + " smode=" + s2.screenMatchMode + " match=" + s2.matchWidthOrHeight.ToString("F2") + " sf=" + s2.scaleFactor.ToString("F3") + " canvas=" + (cv == null ? "NULL" : cv.name + " sf=" + cv.scaleFactor.ToString("F2") + " px=" + cv.pixelWidth + "x" + cv.pixelHeight));
+                              SarahFileLog.L("[SarahInputFix] cscaler " + tag + " " + PathOf(s2.transform) + " mode=" + s2.uiScaleMode + " ref=" + s2.referenceResolution.x + "x" + s2.referenceResolution.y + " smode=" + s2.screenMatchMode + " match=" + s2.matchWidthOrHeight.ToString("F2") + " sf=" + s2.scaleFactor.ToString("F3") + " canvas=" + (cv == null ? "NULL" : cv.name + " sf=" + cv.scaleFactor.ToString("F2") + " pxr=" + (int)cv.pixelRect.width + "x" + (int)cv.pixelRect.height + " rds=" + (int)cv.renderingDisplaySize.x + "x" + (int)cv.renderingDisplaySize.y));
                           }
                       }
                       catch (System.Exception se2) { SarahFileLog.L("[SarahInputFix] cscaler EX " + se2.GetType().Name); }
@@ -2831,7 +2843,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V45-STAMP"; then echo "V45_STAMP=OK (SARAH-V45-STAMP found in APK global-metadata.dat)"; else echo "V45_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V46-STAMP"; then echo "V46_STAMP=OK (SARAH-V46-STAMP found in APK global-metadata.dat)"; else echo "V46_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
