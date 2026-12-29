@@ -599,9 +599,53 @@ jobs:
           using System.Collections;
           using System.Text;
 
+          public static class SarahFileLog
+          {
+              private static readonly object gate = new object();
+              private static string file;
+              private static bool inited;
+
+              public static string FilePath
+              {
+                  get { Init(); return file; }
+              }
+
+              private static void Init()
+              {
+                  if (inited) return;
+                  inited = true;
+                  try
+                  {
+                      file = System.IO.Path.Combine(Application.persistentDataPath, "sarah_diag.txt");
+                      System.IO.File.WriteAllText(file, "== SARAH DIAG v43 == " + System.DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ==\n");
+                  }
+                  catch (System.Exception e)
+                  {
+                      string why = e.GetType().Name + ":" + e.Message;
+                      file = null;
+                      try { file = "/data/local/tmp/sarah_diag.txt"; System.IO.File.WriteAllText(file, "== SARAH DIAG v43 ==\n"); }
+                      catch { file = null; }
+                      try { Debug.Log("[SarahFileLog] init EX " + why + " file=" + file); } catch { }
+                  }
+              }
+
+              public static void L(string s)
+              {
+                  try { Debug.Log(s); } catch { }
+                  try
+                  {
+                      Init();
+                      if (file == null) return;
+                      string line = "[" + Time.realtimeSinceStartup.ToString("F1") + "] " + s + "\n";
+                      lock (gate) { System.IO.File.AppendAllText(file, line); }
+                  }
+                  catch { }
+              }
+          }
+
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V42-STAMP-20261229";
+              public const string BuildStamp = "SARAH-V43-STAMP-20261229";
 
               private IEnumerator Start()
               {
@@ -619,9 +663,9 @@ jobs:
                   {
                       var sc = SceneManager.GetActiveScene();
                       if (sc.buildIndex != 0) break;
-                      Debug.Log("[SarahDiag] forcing LoadScene(1) from " + sc.name + "#" + sc.buildIndex);
+                      SarahFileLog.L("[SarahDiag] forcing LoadScene(1) from " + sc.name + "#" + sc.buildIndex);
                       try { SceneManager.LoadScene(1); }
-                      catch (System.Exception e) { Debug.Log("[SarahDiag] LoadScene(1) EX " + e); }
+                      catch (System.Exception e) { SarahFileLog.L("[SarahDiag] LoadScene(1) EX " + e); }
                       yield return new WaitForSecondsRealtime(4f);
                       LogAll("afterLoad1");
                       LogShaders("v39sh");
@@ -698,9 +742,9 @@ jobs:
                           int k = names[i].LastIndexOf('/');
                           sb.Append(" | ").Append(names[i].Substring(k + 1)).Append("=").Append(ShDesc(sh));
                       }
-                      Debug.Log(sb.ToString());
+                      SarahFileLog.L(sb.ToString());
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogShaders EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] LogShaders EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private void LogPP(string tag)
@@ -722,7 +766,7 @@ jobs:
                       }
                   }
                   catch (System.Exception e) { sb.Append(" rpEX=").Append(e.GetType().Name); }
-                  Debug.Log(sb.ToString());
+                  SarahFileLog.L(sb.ToString());
 
                   try
                   {
@@ -775,9 +819,9 @@ jobs:
                               }
                           }
                       }
-                      Debug.Log(sb2.ToString());
+                      SarahFileLog.L(sb2.ToString());
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogPP2 EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] LogPP2 EX " + e.GetType().Name + ":" + e.Message); }
 
                   try
                   {
@@ -805,9 +849,9 @@ jobs:
                               }
                           }
                       }
-                      Debug.Log(sb3.ToString());
+                      SarahFileLog.L(sb3.ToString());
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogPP3 EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] LogPP3 EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private void LogUI(string tag)
@@ -815,7 +859,7 @@ jobs:
                   try
                   {
                       var crs = UnityEngine.Object.FindObjectsOfType<CanvasRenderer>();
-                      Debug.Log("[SarahDiag] " + tag + " crCount=" + crs.Length);
+                      SarahFileLog.L("[SarahDiag] " + tag + " crCount=" + crs.Length);
                       int n = 0;
                       for (int i = 0; i < crs.Length && n < 48; i++)
                       {
@@ -864,11 +908,11 @@ jobs:
                               sb.Append(":a=").Append(cr.GetAlpha().ToString("F2")).Append(":cull=").Append(cr.cull ? 1 : 0).Append(":go=").Append(go.activeInHierarchy ? 1 : 0);
                           }
                           catch (System.Exception e2) { sb.Append(":EX=").Append(e2.GetType().Name); }
-                          Debug.Log(sb.ToString());
+                          SarahFileLog.L(sb.ToString());
                           n++;
                       }
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] LogUI EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] LogUI EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private int TryDisablePost()
@@ -894,7 +938,7 @@ jobs:
                           }
                       }
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] TryDisablePost EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] TryDisablePost EX " + e.GetType().Name + ":" + e.Message); }
                   return n;
               }
 
@@ -914,7 +958,7 @@ jobs:
                           }
                       }
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] TryOverlayCanvas EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] TryOverlayCanvas EX " + e.GetType().Name + ":" + e.Message); }
                   return n;
               }
 
@@ -924,15 +968,15 @@ jobs:
                   {
                       string p = System.IO.Path.Combine(Application.persistentDataPath, name + ".png");
                       ScreenCapture.CaptureScreenshot(name + ".png");
-                      Debug.Log("[SarahDiag] screenshot -> " + p);
+                      SarahFileLog.L("[SarahDiag] screenshot -> " + p);
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] capture EX " + e); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] capture EX " + e); }
               }
 
               private void CapturePixels(string name)
               {
                   try { StartCoroutine(CapturePixelsCo(name)); }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPix EX " + e); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] CapPix EX " + e); }
               }
 
               private IEnumerator CapturePixelsCo(string name)
@@ -940,8 +984,8 @@ jobs:
                   yield return new WaitForEndOfFrame();
                   Texture2D tex = null;
                   try { tex = ScreenCapture.CaptureScreenshotAsTexture(); }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPixC tex EX " + e); }
-                  if (tex == null) { Debug.Log("[SarahDiag] CapPix " + name + " tex=null"); yield break; }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] CapPixC tex EX " + e); }
+                  if (tex == null) { SarahFileLog.L("[SarahDiag] CapPix " + name + " tex=null"); yield break; }
                   try
                   {
                       byte[] png = tex.EncodeToPNG();
@@ -950,9 +994,9 @@ jobs:
                       Color c0 = tex.GetPixel(tex.width / 2, tex.height / 2);
                       Color c1 = tex.GetPixel(tex.width / 4, tex.height / 4);
                       Color c2 = tex.GetPixel(tex.width * 3 / 4, tex.height * 3 / 4);
-                      Debug.Log("[SarahDiag] CapPix " + name + " saved " + p + " bytes=" + png.Length + " size=" + tex.width + "x" + tex.height + " center=" + c0.ToString() + " q1=" + c1.ToString() + " q3=" + c2.ToString());
+                      SarahFileLog.L("[SarahDiag] CapPix " + name + " saved " + p + " bytes=" + png.Length + " size=" + tex.width + "x" + tex.height + " center=" + c0.ToString() + " q1=" + c1.ToString() + " q3=" + c2.ToString());
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahDiag] CapPix save EX " + e); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahDiag] CapPix save EX " + e); }
                   Destroy(tex);
               }
 
@@ -1062,11 +1106,11 @@ jobs:
                       sb.Append(" shUI=").Append(Shader.Find("UI/Default") != null);
                       sb.Append(" shURPLit=").Append(Shader.Find("Universal Render Pipeline/Lit") != null);
                       sb.Append(" shTMP=").Append(Shader.Find("TextMeshPro/Distance Field") != null);
-                      Debug.Log(sb.ToString());
+                      SarahFileLog.L(sb.ToString());
                   }
                   catch (System.Exception e)
                   {
-                      Debug.Log("[SarahDiag] LogAll EX " + e);
+                      SarahFileLog.L("[SarahDiag] LogAll EX " + e);
                   }
               }
           }
@@ -1076,8 +1120,8 @@ jobs:
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
               private static void Boot()
               {
-                  Debug.Log("[SarahDiag] BUILD_STAMP=" + SarahDiagRunner.BuildStamp);
-                  Debug.Log("[SarahDiag] AfterSceneLoad hook fired");
+                  SarahFileLog.L("[SarahDiag] BUILD_STAMP=" + SarahDiagRunner.BuildStamp);
+                  SarahFileLog.L("[SarahDiag] AfterSceneLoad hook fired");
                   var go = new GameObject("SarahDiagRunner");
                   go.AddComponent<SarahDiagRunner>();
               }
@@ -1094,7 +1138,7 @@ jobs:
                   try
                   {
                       acdType = System.Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime");
-                      Debug.Log("[SarahRenderFix] boot acdType=" + (acdType == null ? "NULL" : "ok") + " hooked=" + hooked);
+                      SarahFileLog.L("[SarahRenderFix] boot acdType=" + (acdType == null ? "NULL" : "ok") + " hooked=" + hooked);
                       if (!hooked)
                       {
                           hooked = true;
@@ -1102,7 +1146,7 @@ jobs:
                           SceneManager.sceneLoaded += OnSceneLoaded;
                       }
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahRenderFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahRenderFix] boot EX " + e.GetType().Name + ":" + e.Message); }
                   ApplyAll();
               }
 
@@ -1162,7 +1206,7 @@ jobs:
               {
                   try
                   {
-                      Debug.Log("[SarahOverlayFix] boot");
+                      SarahFileLog.L("[SarahOverlayFix] boot");
                       if (!hooked)
                       {
                           hooked = true;
@@ -1173,7 +1217,7 @@ jobs:
                       UnityEngine.Object.DontDestroyOnLoad(go);
                       go.AddComponent<SarahOverlayWatcher>();
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahOverlayFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahOverlayFix] boot EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private static void OnSceneLoaded(Scene sc, LoadSceneMode mode)
@@ -1196,9 +1240,9 @@ jobs:
                               n++;
                           }
                       }
-                      if (n > 0) Debug.Log("[SarahOverlayFix] switched canvases=" + n);
+                      if (n > 0) SarahFileLog.L("[SarahOverlayFix] switched canvases=" + n);
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahOverlayFix] EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahOverlayFix] EX " + e.GetType().Name + ":" + e.Message); }
               }
           }
 
@@ -1218,21 +1262,25 @@ jobs:
           {
               private static bool hooked;
               private static readonly System.Collections.Generic.HashSet<int> failed = new System.Collections.Generic.HashSet<int>();
-              private static readonly System.Collections.Generic.HashSet<int> probed = new System.Collections.Generic.HashSet<int>();
               private static readonly System.Collections.Generic.HashSet<int> dumped = new System.Collections.Generic.HashSet<int>();
               private static readonly System.Collections.Generic.Dictionary<int, float> firstSeen = new System.Collections.Generic.Dictionary<int, float>();
+              private static readonly System.Collections.Generic.Dictionary<int, int> probeStep = new System.Collections.Generic.Dictionary<int, int>();
               private static string lastState = "";
+              private static bool legacyKnown = false;
+              private static bool legacyOk = false;
+              private static bool isuimTried = false;
+              private static readonly float[] probeAt = new float[] { 3f, 6f, 10f, 15f, 25f, 40f, 70f };
 
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
               private static void Boot()
               {
                   try
                   {
-                      Debug.Log("[SarahInputFix] boot v42");
+                      SarahFileLog.L("[SarahInputFix] boot v43 file=" + SarahFileLog.FilePath);
                       if (!hooked) { hooked = true; SceneManager.sceneLoaded += OnSceneLoaded; }
                       Apply();
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahInputFix] boot EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahInputFix] boot EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private static void OnSceneLoaded(Scene sc, LoadSceneMode mode) { try { Apply(); } catch { } }
@@ -1290,14 +1338,14 @@ jobs:
                                           catch (System.Exception hx) { sb.Append(" [HPI EX ").Append(hx.GetType().Name).Append("]"); }
                                       }
                                   }
-                                  Debug.Log(sb.ToString());
+                                  SarahFileLog.L(sb.ToString());
                               }
 
                               var mods = es.gameObject.GetComponents<UnityEngine.EventSystems.BaseInputModule>();
                               bool changed = false;
                               for (int k = 0; k < mods.Length; k++)
                               {
-                                  if (mods[k] != null && !mods[k].enabled) { mods[k].enabled = true; changed = true; Debug.Log("[SarahInputFix] enabled " + mods[k].GetType().Name); }
+                                  if (mods[k] != null && !mods[k].enabled) { mods[k].enabled = true; changed = true; SarahFileLog.L("[SarahInputFix] enabled " + mods[k].GetType().Name); }
                               }
                               if (mods.Length == 0)
                               {
@@ -1305,20 +1353,20 @@ jobs:
                                   {
                                       var sim = es.gameObject.AddComponent<UnityEngine.EventSystems.StandaloneInputModule>();
                                       changed = true;
-                                      Debug.Log("[SarahInputFix] added StandaloneInputModule=" + (sim != null));
+                                      SarahFileLog.L("[SarahInputFix] added StandaloneInputModule=" + (sim != null));
                                   }
-                                  catch (System.Exception ae) { Debug.Log("[SarahInputFix] add EX " + ae.GetType().Name + ":" + ae.Message); }
+                                  catch (System.Exception ae) { SarahFileLog.L("[SarahInputFix] add EX " + ae.GetType().Name + ":" + ae.Message); }
                               }
                               if (changed)
                               {
                                   es.UpdateModules();
-                                  Debug.Log("[SarahInputFix] UpdateModules called; currentInputModule=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
+                                  SarahFileLog.L("[SarahInputFix] UpdateModules called; currentInputModule=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
                               }
                           }
                           else
                           {
                               string st = es.name + " module=" + es.currentInputModule.GetType().Name;
-                              if (st != lastState) { lastState = st; Debug.Log("[SarahInputFix] ACTIVE " + st); }
+                              if (st != lastState) { lastState = st; SarahFileLog.L("[SarahInputFix] ACTIVE " + st); }
                           }
 
                           var cur = UnityEngine.EventSystems.EventSystem.current;
@@ -1327,71 +1375,147 @@ jobs:
                           {
                               string cn = "NULL";
                               try { if (cur != null) cn = cur.name; } catch { cn = "DEAD"; }
-                              Debug.Log("[SarahInputFix] current!=es (" + cn + ") -> try setter");
-                              try { UnityEngine.EventSystems.EventSystem.current = es; } catch (System.Exception se) { Debug.Log("[SarahInputFix] setter EX " + se.Message); }
+                              SarahFileLog.L("[SarahInputFix] current!=es (" + cn + ") -> try setter");
+                              try { UnityEngine.EventSystems.EventSystem.current = es; } catch (System.Exception se) { SarahFileLog.L("[SarahInputFix] setter EX " + se.Message); }
                               cur = UnityEngine.EventSystems.EventSystem.current;
                               same = (cur == es);
                               if (!same)
                               {
-                                  try { es.enabled = false; es.enabled = true; } catch (System.Exception te) { Debug.Log("[SarahInputFix] toggle EX " + te.Message); }
+                                  try { es.enabled = false; es.enabled = true; } catch (System.Exception te) { SarahFileLog.L("[SarahInputFix] toggle EX " + te.Message); }
                                   try { es.UpdateModules(); } catch { }
                                   cur = UnityEngine.EventSystems.EventSystem.current;
                                   same = (cur == es);
-                                  Debug.Log("[SarahInputFix] toggled enabled; same=" + same);
+                                  SarahFileLog.L("[SarahInputFix] toggled enabled; same=" + same);
                               }
-                              if (!same) { failed.Add(id); Debug.Log("[SarahInputFix] cannot become current for " + es.name); continue; }
+                              if (!same) { failed.Add(id); SarahFileLog.L("[SarahInputFix] cannot become current for " + es.name); continue; }
                           }
 
-                          if (Time.unscaledTime - firstSeen[id] < 3f) continue;
-                          if (!probed.Add(id)) continue;
-
-                          try { var mp = UnityEngine.Input.mousePosition; Debug.Log("[SarahInputFix] legacyInput OK mouse=" + mp.x + "," + mp.y + " touchSupported=" + UnityEngine.Input.touchSupported); }
-                          catch (System.Exception ie) { Debug.Log("[SarahInputFix] legacyInput EX " + ie.GetType().Name + ":" + ie.Message); }
-
-                          UnityEngine.UI.Button newBtn = null;
-                          try
+                          if (!legacyKnown)
                           {
-                              var bs = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>(true);
-                              int bOn = 0;
-                              for (int q = 0; q < bs.Length; q++) { if (bs[q] != null && bs[q].IsInteractable()) bOn++; }
-                              var grs = UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.BaseRaycaster>(true);
-                              Debug.Log("[SarahInputFix] buttons=" + bs.Length + " interactable=" + bOn + " raycasters=" + grs.Length + " screen=" + Screen.width + "x" + Screen.height + " module=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
-                              for (int q = 0; q < bs.Length && q < 24; q++)
-                              {
-                                  var bb = bs[q];
-                                  if (bb == null) continue;
-                                  var brt = bb.GetComponent<RectTransform>();
-                                  string bpos = brt == null ? "?" : ((int)brt.position.x + "," + (int)brt.position.y + " " + (int)brt.rect.width + "x" + (int)brt.rect.height);
-                                  Debug.Log("[SarahInputFix] btn" + q + " " + bb.name + " inter=" + bb.interactable + " go=" + bb.gameObject.activeInHierarchy + " pos=" + bpos);
-                                  if (newBtn == null && bb.name.ToLower().Contains("new")) newBtn = bb;
-                              }
-                          }
-                          catch (System.Exception ce) { Debug.Log("[SarahInputFix] btnlist EX " + ce.Message); }
-
-                          Vector2 ngPt = new Vector2(Screen.width * 0.235f, Screen.height * 0.242f);
-                          if (newBtn != null)
-                          {
-                              var rt = newBtn.GetComponent<RectTransform>();
-                              if (rt != null) ngPt = new Vector2(rt.position.x, rt.position.y);
-                              Debug.Log("[SarahInputFix] newBtn=" + newBtn.name + " screenPt=" + (int)ngPt.x + "," + (int)ngPt.y);
-                          }
-                          Probe(es, "newgame", ngPt);
-                          Probe(es, "center", new Vector2(Screen.width * 0.5f, Screen.height * 0.5f));
-                          Probe(es, "quit", new Vector2(Screen.width * 0.385f, Screen.height * 0.12f));
-
-                          if (newBtn != null)
-                          {
+                              legacyKnown = true;
                               try
                               {
-                                  Debug.Log("[SarahInputFix] auto-invoke onClick on " + newBtn.name + " inter=" + newBtn.IsInteractable() + " listenersUnknown");
-                                  newBtn.onClick.Invoke();
-                                  Debug.Log("[SarahInputFix] auto-invoke done");
+                                  var mp = UnityEngine.Input.mousePosition;
+                                  legacyOk = true;
+                                  SarahFileLog.L("[SarahInputFix] legacyInput OK mouse=" + mp.x + "," + mp.y + " touchSupported=" + UnityEngine.Input.touchSupported + " mousePresent=" + UnityEngine.Input.mousePresent);
                               }
-                              catch (System.Exception be) { Debug.Log("[SarahInputFix] auto-invoke EX " + be.GetType().Name + ":" + be.Message); }
+                              catch (System.Exception ie) { legacyOk = false; SarahFileLog.L("[SarahInputFix] legacyInput EX " + ie.GetType().Name + ":" + ie.Message); }
+                              if (!legacyOk && !isuimTried)
+                              {
+                                  isuimTried = true;
+                                  try
+                                  {
+                                      var t = System.Type.GetType("UnityEngine.InputSystem.UI.InputSystemUIInputModule, Unity.InputSystem");
+                                      SarahFileLog.L("[SarahInputFix] ISUIM type=" + (t == null ? "NULL" : t.FullName));
+                                      if (t != null && es.gameObject.GetComponent(t) == null)
+                                      {
+                                          var m = es.gameObject.AddComponent(t);
+                                          SarahFileLog.L("[SarahInputFix] added ISUIM=" + (m != null));
+                                          try
+                                          {
+                                              var assign = t.GetMethod("AssignDefaultActions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                                              if (assign != null) { assign.Invoke(m, null); SarahFileLog.L("[SarahInputFix] ISUIM AssignDefaultActions called"); }
+                                              else SarahFileLog.L("[SarahInputFix] ISUIM AssignDefaultActions NULL");
+                                          }
+                                          catch (System.Exception ax) { SarahFileLog.L("[SarahInputFix] ISUIM assign EX " + ax.GetType().Name + ":" + ax.Message); }
+                                          es.UpdateModules();
+                                      }
+                                  }
+                                  catch (System.Exception ix) { SarahFileLog.L("[SarahInputFix] ISUIM add EX " + ix.GetType().Name + ":" + ix.Message); }
+                              }
+                          }
+
+                          int step;
+                          if (!probeStep.TryGetValue(id, out step)) step = 0;
+                          if (step < probeAt.Length && (Time.unscaledTime - firstSeen[id]) >= probeAt[step])
+                          {
+                              probeStep[id] = step + 1;
+                              DoProbe(es, step);
                           }
                       }
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahInputFix] EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahInputFix] EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private static void DoProbe(UnityEngine.EventSystems.EventSystem es, int step)
+              {
+                  try
+                  {
+                      string tg = "p" + step;
+                      SarahFileLog.L("[SarahInputFix] probeStart " + tg + " dt=" + (Time.unscaledTime - 0f).ToString("F1") + " es=" + es.name + " cur=" + (UnityEngine.EventSystems.EventSystem.current == null ? "NULL" : UnityEngine.EventSystems.EventSystem.current.name) + " mod=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name) + " screen=" + Screen.width + "x" + Screen.height + " legacyOk=" + legacyOk);
+
+                      if (step == 0)
+                      {
+                          try
+                          {
+                              var grs = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.GraphicRaycaster>(true);
+                              for (int q = 0; q < grs.Length; q++)
+                              {
+                                  var g = grs[q];
+                                  if (g == null) continue;
+                                  var c = g.GetComponent<Canvas>();
+                                  SarahFileLog.L("[SarahInputFix] GR" + q + " " + PathOf(g.transform) + " en=" + g.enabled + " mask=" + g.blockingMask.value + " ignoreRev=" + g.ignoreReversedGraphics + " blk=" + g.blockingObjects + " canvas=" + (c == null ? "NULL" : c.name + " mode=" + c.renderMode + " ord=" + c.sortingOrder + " sf=" + c.scaleFactor.ToString("F2")));
+                              }
+                          }
+                          catch (System.Exception ge) { SarahFileLog.L("[SarahInputFix] GRdump EX " + ge.GetType().Name + ":" + ge.Message); }
+                      }
+
+                      UnityEngine.UI.Button newBtn = null;
+                      try
+                      {
+                          var bs = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>(true);
+                          int bOn = 0;
+                          for (int q = 0; q < bs.Length; q++) { if (bs[q] != null && bs[q].IsInteractable()) bOn++; }
+                          var grs2 = UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.BaseRaycaster>(true);
+                          SarahFileLog.L("[SarahInputFix] buttons=" + bs.Length + " interactable=" + bOn + " raycasters=" + grs2.Length);
+                          for (int q = 0; q < bs.Length && q < 30; q++)
+                          {
+                              var bb = bs[q];
+                              if (bb == null) continue;
+                              var brt = bb.GetComponent<RectTransform>();
+                              string bpos = brt == null ? "?" : ((int)brt.position.x + "," + (int)brt.position.y + " " + (int)brt.rect.width + "x" + (int)brt.rect.height);
+                              int lis = -1;
+                              try
+                              {
+                                  var f1 = typeof(UnityEngine.Events.UnityEventBase).GetField("m_Calls", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                                  var inv = f1 == null ? null : f1.GetValue(bb.onClick);
+                                  if (inv != null)
+                                  {
+                                      var f2 = inv.GetType().GetField("m_RuntimeCalls", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                                      var lst = f2 == null ? null : f2.GetValue(inv) as System.Collections.IList;
+                                      if (lst != null) lis = lst.Count;
+                                  }
+                              }
+                              catch { }
+                              SarahFileLog.L("[SarahInputFix] btn" + q + " " + bb.name + " inter=" + bb.interactable + " go=" + bb.gameObject.activeInHierarchy + " pos=" + bpos + " lis=" + lis);
+                              if (newBtn == null && bb.name.ToLower().Contains("new")) newBtn = bb;
+                          }
+                      }
+                      catch (System.Exception ce) { SarahFileLog.L("[SarahInputFix] btnlist EX " + ce.Message); }
+
+                      Vector2 ngPt = new Vector2(Screen.width * 0.235f, Screen.height * 0.242f);
+                      if (newBtn != null)
+                      {
+                          var rt = newBtn.GetComponent<RectTransform>();
+                          if (rt != null) ngPt = new Vector2(rt.position.x, rt.position.y);
+                          SarahFileLog.L("[SarahInputFix] newBtn=" + newBtn.name + " screenPt=" + (int)ngPt.x + "," + (int)ngPt.y);
+                      }
+                      Probe(es, tg + "-newgame", ngPt);
+                      Probe(es, tg + "-center", new Vector2(Screen.width * 0.5f, Screen.height * 0.5f));
+                      Probe(es, tg + "-quit", new Vector2(Screen.width * 0.385f, Screen.height * 0.12f));
+
+                      if ((step == 0 || step == 3) && newBtn != null)
+                      {
+                          try
+                          {
+                              SarahFileLog.L("[SarahInputFix] auto-invoke onClick on " + newBtn.name + " step=" + step + " inter=" + newBtn.IsInteractable());
+                              newBtn.onClick.Invoke();
+                              SarahFileLog.L("[SarahInputFix] auto-invoke done step=" + step);
+                          }
+                          catch (System.Exception be) { SarahFileLog.L("[SarahInputFix] auto-invoke EX " + be.GetType().Name + ":" + be.Message); }
+                      }
+                  }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahInputFix] DoProbe EX " + e.GetType().Name + ":" + e.Message); }
               }
 
               private static void Probe(UnityEngine.EventSystems.EventSystem es, string tag, Vector2 pos)
@@ -1413,9 +1537,9 @@ jobs:
                           var cg = r.gameObject.GetComponentInParent<CanvasGroup>();
                           if (cg != null) sb.Append(" CG=").Append(cg.alpha).Append("/").Append(cg.blocksRaycasts);
                       }
-                      Debug.Log(sb.ToString());
+                      SarahFileLog.L(sb.ToString());
                   }
-                  catch (System.Exception e) { Debug.Log("[SarahInputFix] probe EX " + e.GetType().Name + ":" + e.Message); }
+                  catch (System.Exception e) { SarahFileLog.L("[SarahInputFix] probe EX " + e.GetType().Name + ":" + e.Message); }
               }
           }
           EOF
@@ -2549,7 +2673,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V42-STAMP"; then echo "V42_STAMP=OK (SARAH-V42-STAMP found in APK global-metadata.dat)"; else echo "V42_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V43-STAMP"; then echo "V43_STAMP=OK (SARAH-V43-STAMP found in APK global-metadata.dat)"; else echo "V43_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
