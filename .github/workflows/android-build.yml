@@ -601,7 +601,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V41-STAMP-20261229";
+              public const string BuildStamp = "SARAH-V42-STAMP-20261229";
 
               private IEnumerator Start()
               {
@@ -1218,13 +1218,17 @@ jobs:
           {
               private static bool hooked;
               private static readonly System.Collections.Generic.HashSet<int> failed = new System.Collections.Generic.HashSet<int>();
+              private static readonly System.Collections.Generic.HashSet<int> probed = new System.Collections.Generic.HashSet<int>();
+              private static readonly System.Collections.Generic.HashSet<int> dumped = new System.Collections.Generic.HashSet<int>();
+              private static readonly System.Collections.Generic.Dictionary<int, float> firstSeen = new System.Collections.Generic.Dictionary<int, float>();
+              private static string lastState = "";
 
               [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
               private static void Boot()
               {
                   try
                   {
-                      Debug.Log("[SarahInputFix] boot");
+                      Debug.Log("[SarahInputFix] boot v42");
                       if (!hooked) { hooked = true; SceneManager.sceneLoaded += OnSceneLoaded; }
                       Apply();
                   }
@@ -1232,6 +1236,18 @@ jobs:
               }
 
               private static void OnSceneLoaded(Scene sc, LoadSceneMode mode) { try { Apply(); } catch { } }
+
+              private static string PathOf(Transform t)
+              {
+                  try
+                  {
+                      string s = t.name;
+                      int n = 0;
+                      while (t.parent != null && n < 6) { t = t.parent; s = t.name + "/" + s; n++; }
+                      return s;
+                  }
+                  catch { return "?"; }
+              }
 
               public static void Apply()
               {
@@ -1242,43 +1258,164 @@ jobs:
                       {
                           var es = ess[i];
                           if (es == null) continue;
-                          if (es.currentInputModule != null) continue;
                           int id = es.GetInstanceID();
                           if (failed.Contains(id)) continue;
+                          if (!firstSeen.ContainsKey(id)) firstSeen[id] = Time.unscaledTime;
 
-                          var comps = es.gameObject.GetComponents<Component>();
-                          var sb = new StringBuilder("[SarahInputFix] ").Append(es.name).Append(" act=").Append(es.gameObject.activeInHierarchy).Append(" comps=").Append(comps.Length);
-                          int baseMods = 0;
-                          for (int k = 0; k < comps.Length; k++)
+                          if (es.currentInputModule == null)
                           {
-                              var c = comps[k];
-                              if (c == null) { sb.Append(" | NULL"); continue; }
-                              var b = c as Behaviour;
-                              sb.Append(" | ").Append(c.GetType().Name).Append(b == null ? "" : (b.enabled ? ":on" : ":off"));
-                              if (c is UnityEngine.EventSystems.BaseInputModule) baseMods++;
-                          }
-                          Debug.Log(sb.ToString());
+                              if (dumped.Add(id))
+                              {
+                                  var comps = es.gameObject.GetComponents<Component>();
+                                  var sb = new StringBuilder("[SarahInputFix] ").Append(es.name).Append(" act=").Append(es.gameObject.activeInHierarchy).Append(" en=").Append(es.enabled).Append(" comps=").Append(comps.Length);
+                                  for (int k = 0; k < comps.Length; k++)
+                                  {
+                                      var c = comps[k];
+                                      if (c == null) { sb.Append(" | NULL"); continue; }
+                                      var b = c as Behaviour;
+                                      sb.Append(" | ").Append(c.GetType().Name).Append(b == null ? "" : (b.enabled ? ":on" : ":off"));
+                                      if (c.GetType().Name == "HousePreviewInput")
+                                      {
+                                          try
+                                          {
+                                              var t = c.GetType();
+                                              string[] fns = { "example", "module", "gamepadPrompts", "sharedActions" };
+                                              for (int q = 0; q < fns.Length; q++)
+                                              {
+                                                  var f = t.GetField(fns[q], System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                                                  object v = f == null ? null : f.GetValue(c);
+                                                  sb.Append(" [HPI.").Append(fns[q]).Append("=").Append(v == null ? "NULL" : v.ToString()).Append("]");
+                                              }
+                                          }
+                                          catch (System.Exception hx) { sb.Append(" [HPI EX ").Append(hx.GetType().Name).Append("]"); }
+                                      }
+                                  }
+                                  Debug.Log(sb.ToString());
+                              }
 
-                          var mods = es.gameObject.GetComponents<UnityEngine.EventSystems.BaseInputModule>();
-                          for (int k = 0; k < mods.Length; k++)
-                          {
-                              if (mods[k] != null && !mods[k].enabled) { mods[k].enabled = true; Debug.Log("[SarahInputFix] enabled " + mods[k].GetType().Name); }
+                              var mods = es.gameObject.GetComponents<UnityEngine.EventSystems.BaseInputModule>();
+                              bool changed = false;
+                              for (int k = 0; k < mods.Length; k++)
+                              {
+                                  if (mods[k] != null && !mods[k].enabled) { mods[k].enabled = true; changed = true; Debug.Log("[SarahInputFix] enabled " + mods[k].GetType().Name); }
+                              }
+                              if (mods.Length == 0)
+                              {
+                                  try
+                                  {
+                                      var sim = es.gameObject.AddComponent<UnityEngine.EventSystems.StandaloneInputModule>();
+                                      changed = true;
+                                      Debug.Log("[SarahInputFix] added StandaloneInputModule=" + (sim != null));
+                                  }
+                                  catch (System.Exception ae) { Debug.Log("[SarahInputFix] add EX " + ae.GetType().Name + ":" + ae.Message); }
+                              }
+                              if (changed)
+                              {
+                                  es.UpdateModules();
+                                  Debug.Log("[SarahInputFix] UpdateModules called; currentInputModule=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
+                              }
                           }
-                          if (baseMods == 0)
+                          else
+                          {
+                              string st = es.name + " module=" + es.currentInputModule.GetType().Name;
+                              if (st != lastState) { lastState = st; Debug.Log("[SarahInputFix] ACTIVE " + st); }
+                          }
+
+                          var cur = UnityEngine.EventSystems.EventSystem.current;
+                          bool same = (cur == es);
+                          if (!same)
+                          {
+                              string cn = "NULL";
+                              try { if (cur != null) cn = cur.name; } catch { cn = "DEAD"; }
+                              Debug.Log("[SarahInputFix] current!=es (" + cn + ") -> try setter");
+                              try { UnityEngine.EventSystems.EventSystem.current = es; } catch (System.Exception se) { Debug.Log("[SarahInputFix] setter EX " + se.Message); }
+                              cur = UnityEngine.EventSystems.EventSystem.current;
+                              same = (cur == es);
+                              if (!same)
+                              {
+                                  try { es.enabled = false; es.enabled = true; } catch (System.Exception te) { Debug.Log("[SarahInputFix] toggle EX " + te.Message); }
+                                  try { es.UpdateModules(); } catch { }
+                                  cur = UnityEngine.EventSystems.EventSystem.current;
+                                  same = (cur == es);
+                                  Debug.Log("[SarahInputFix] toggled enabled; same=" + same);
+                              }
+                              if (!same) { failed.Add(id); Debug.Log("[SarahInputFix] cannot become current for " + es.name); continue; }
+                          }
+
+                          if (Time.unscaledTime - firstSeen[id] < 3f) continue;
+                          if (!probed.Add(id)) continue;
+
+                          try { var mp = UnityEngine.Input.mousePosition; Debug.Log("[SarahInputFix] legacyInput OK mouse=" + mp.x + "," + mp.y + " touchSupported=" + UnityEngine.Input.touchSupported); }
+                          catch (System.Exception ie) { Debug.Log("[SarahInputFix] legacyInput EX " + ie.GetType().Name + ":" + ie.Message); }
+
+                          UnityEngine.UI.Button newBtn = null;
+                          try
+                          {
+                              var bs = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>(true);
+                              int bOn = 0;
+                              for (int q = 0; q < bs.Length; q++) { if (bs[q] != null && bs[q].IsInteractable()) bOn++; }
+                              var grs = UnityEngine.Object.FindObjectsOfType<UnityEngine.EventSystems.BaseRaycaster>(true);
+                              Debug.Log("[SarahInputFix] buttons=" + bs.Length + " interactable=" + bOn + " raycasters=" + grs.Length + " screen=" + Screen.width + "x" + Screen.height + " module=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
+                              for (int q = 0; q < bs.Length && q < 24; q++)
+                              {
+                                  var bb = bs[q];
+                                  if (bb == null) continue;
+                                  var brt = bb.GetComponent<RectTransform>();
+                                  string bpos = brt == null ? "?" : ((int)brt.position.x + "," + (int)brt.position.y + " " + (int)brt.rect.width + "x" + (int)brt.rect.height);
+                                  Debug.Log("[SarahInputFix] btn" + q + " " + bb.name + " inter=" + bb.interactable + " go=" + bb.gameObject.activeInHierarchy + " pos=" + bpos);
+                                  if (newBtn == null && bb.name.ToLower().Contains("new")) newBtn = bb;
+                              }
+                          }
+                          catch (System.Exception ce) { Debug.Log("[SarahInputFix] btnlist EX " + ce.Message); }
+
+                          Vector2 ngPt = new Vector2(Screen.width * 0.235f, Screen.height * 0.242f);
+                          if (newBtn != null)
+                          {
+                              var rt = newBtn.GetComponent<RectTransform>();
+                              if (rt != null) ngPt = new Vector2(rt.position.x, rt.position.y);
+                              Debug.Log("[SarahInputFix] newBtn=" + newBtn.name + " screenPt=" + (int)ngPt.x + "," + (int)ngPt.y);
+                          }
+                          Probe(es, "newgame", ngPt);
+                          Probe(es, "center", new Vector2(Screen.width * 0.5f, Screen.height * 0.5f));
+                          Probe(es, "quit", new Vector2(Screen.width * 0.385f, Screen.height * 0.12f));
+
+                          if (newBtn != null)
                           {
                               try
                               {
-                                  var sim = es.gameObject.AddComponent<UnityEngine.EventSystems.StandaloneInputModule>();
-                                  Debug.Log("[SarahInputFix] added StandaloneInputModule=" + (sim != null));
+                                  Debug.Log("[SarahInputFix] auto-invoke onClick on " + newBtn.name + " inter=" + newBtn.IsInteractable() + " listenersUnknown");
+                                  newBtn.onClick.Invoke();
+                                  Debug.Log("[SarahInputFix] auto-invoke done");
                               }
-                              catch (System.Exception ae) { Debug.Log("[SarahInputFix] add EX " + ae.GetType().Name + ":" + ae.Message); }
+                              catch (System.Exception be) { Debug.Log("[SarahInputFix] auto-invoke EX " + be.GetType().Name + ":" + be.Message); }
                           }
-                          es.UpdateModules();
-                          Debug.Log("[SarahInputFix] after: currentInputModule=" + (es.currentInputModule == null ? "NULL" : es.currentInputModule.GetType().Name));
-                          if (es.currentInputModule == null) failed.Add(id);
                       }
                   }
                   catch (System.Exception e) { Debug.Log("[SarahInputFix] EX " + e.GetType().Name + ":" + e.Message); }
+              }
+
+              private static void Probe(UnityEngine.EventSystems.EventSystem es, string tag, Vector2 pos)
+              {
+                  try
+                  {
+                      var ped = new UnityEngine.EventSystems.PointerEventData(es);
+                      ped.position = pos;
+                      var rs = new System.Collections.Generic.List<UnityEngine.EventSystems.RaycastResult>();
+                      es.RaycastAll(ped, rs);
+                      var sb = new StringBuilder("[SarahInputFix] probe " + tag + " @").Append((int)pos.x).Append(",").Append((int)pos.y).Append(" hits=").Append(rs.Count);
+                      for (int i = 0; i < rs.Count && i < 4; i++)
+                      {
+                          var r = rs[i];
+                          if (r.gameObject == null) continue;
+                          var btn = r.gameObject.GetComponentInParent<UnityEngine.UI.Button>();
+                          sb.Append(" || ").Append(i).Append(":").Append(PathOf(r.gameObject.transform)).Append(" d=").Append(r.depth);
+                          if (btn != null) sb.Append(" BTN=").Append(btn.name).Append(" inter=").Append(btn.IsInteractable());
+                          var cg = r.gameObject.GetComponentInParent<CanvasGroup>();
+                          if (cg != null) sb.Append(" CG=").Append(cg.alpha).Append("/").Append(cg.blocksRaycasts);
+                      }
+                      Debug.Log(sb.ToString());
+                  }
+                  catch (System.Exception e) { Debug.Log("[SarahInputFix] probe EX " + e.GetType().Name + ":" + e.Message); }
               }
           }
           EOF
@@ -2412,7 +2549,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V41-STAMP"; then echo "V41_STAMP=OK (SARAH-V41-STAMP found in APK global-metadata.dat)"; else echo "V41_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V42-STAMP"; then echo "V42_STAMP=OK (SARAH-V42-STAMP found in APK global-metadata.dat)"; else echo "V42_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
