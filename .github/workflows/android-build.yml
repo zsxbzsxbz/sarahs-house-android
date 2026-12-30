@@ -3518,6 +3518,26 @@ jobs:
                   print('   %12s %s %s x%d' % (fid, g[:12], g2d.get(g, '???'), n))
           PYEOF
 
+      - name: v51 zip prepared project (Assets + ProjectSettings, no Library) for cloud-PC Unity Editor
+        run: |
+          set -uo pipefail
+          cd /mnt/work
+          rm -f prepared-project.zip
+          zip -qr -1 prepared-project.zip proj/ExportedProject -x 'proj/ExportedProject/Library/*' 'proj/ExportedProject/Temp/*' 'proj/ExportedProject/Logs/*'
+          ls -lh prepared-project.zip
+          sha256sum prepared-project.zip | tee prepared-project.sha256 || true
+          unzip -l prepared-project.zip | tail -3 || true
+
+      - name: v51 upload prepared project (7-day artifact, for cloud-PC Unity Editor debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-project
+          path: /mnt/work/prepared-project.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: warn
+
       - name: Restore Unity Library cache (IL2CPP ARM64)
         id: cache
         uses: actions/cache/restore@v4
