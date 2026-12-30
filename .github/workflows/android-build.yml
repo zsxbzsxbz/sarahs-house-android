@@ -665,7 +665,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V49-STAMP-20261230";
+              public const string BuildStamp = "SARAH-V50-STAMP-20261230";
 
               private IEnumerator Start()
               {
@@ -1337,6 +1337,99 @@ jobs:
               }
           }
 
+          public static class SarahDirect
+          {
+              private const System.Reflection.BindingFlags BF = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+          
+              public static void SelfTest(string s0) { SarahFileLog.L("[selftest] " + s0); }
+          
+              public static void ReflectSelf()
+              {
+                  try
+                  {
+                      var mi = typeof(SarahDirect).GetMethod("SelfTest", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+                      if (mi == null) { SarahFileLog.L("[selftest] mi=NULL"); return; }
+                      mi.Invoke(null, new object[] { "reflection-ok" });
+                      SarahFileLog.L("[selftest] reflect call returned");
+                  }
+                  catch (System.Exception e) { SarahFileLog.L("[selftest] EX " + e.GetType().Name + ":" + e.Message); }
+              }
+          
+              private static int CountLis()
+              {
+                  int wl = 0;
+                  var bs = UnityEngine.Object.FindObjectsOfType<UnityEngine.UI.Button>(true);
+                  for (int i = 0; i < bs.Length; i++) { if (bs[i] != null && SarahInputFix.ListenerCount(bs[i]) > 0) wl++; }
+                  return wl;
+              }
+          
+              public static void Try(string tag)
+              {
+                  try
+                  {
+                      var hui = UnityEngine.Object.FindObjectOfType<AuntsHouse.UIExample.HouseUIExample>();
+                      if (hui == null) { SarahFileLog.L("[direct] " + tag + " hui=NULL"); return; }
+                      var mv = hui.mainMenuView;
+                      var scr = AuntsHouse.UIExample.HouseUIExample.Screens;
+                      SarahFileLog.L("[direct] " + tag + " hui=" + hui.name + " mv=" + (mv == null ? "NULL" : mv.name) + " screens=" + (scr == null ? "NULL" : scr.Length.ToString()));
+                      int before = CountLis();
+                      if (mv != null) mv.Bind(hui);
+                      int after = CountLis();
+                      SarahFileLog.L("[direct] " + tag + " listeners " + before + "->" + after);
+                  }
+                  catch (System.Exception e) { SarahFileLog.L("[direct] " + tag + " EX " + e.GetType().Name + ":" + e.Message + " @@ " + (e.StackTrace == null ? "" : e.StackTrace.Replace("\n", " / "))); }
+              }
+          
+              public static void DelegateInit(string tag)
+              {
+                  try
+                  {
+                      var hui = UnityEngine.Object.FindObjectOfType<AuntsHouse.UIExample.HouseUIExample>();
+                      if (hui == null) { SarahFileLog.L("[deinit] " + tag + " hui=NULL"); return; }
+                      var t = typeof(AuntsHouse.UIExample.HouseUIExample);
+                      var cur0 = t.GetField("current", BF).GetValue(hui);
+                      if (cur0 != null) { SarahFileLog.L("[deinit] " + tag + " skip cur=" + cur0.ToString()); return; }
+                      var mi = t.GetMethod("InitializeAuthoredMenu", BF);
+                      if (mi == null) { SarahFileLog.L("[deinit] " + tag + " mi=NULL"); return; }
+                      System.Action act = null;
+                      try { act = (System.Action)System.Delegate.CreateDelegate(typeof(System.Action), hui, mi); }
+                      catch (System.Exception de) { SarahFileLog.L("[deinit] " + tag + " CreateDelegate EX " + de.GetType().Name + ":" + de.Message); return; }
+                      act();
+                      var cur = t.GetField("current", BF).GetValue(hui);
+                      var fr = t.GetField("frame", BF).GetValue(hui);
+                      SarahFileLog.L("[deinit] " + tag + " invoked cur=" + (cur == null ? "null" : cur.ToString()) + " frame=" + (fr == null ? "null" : "set"));
+                  }
+                  catch (System.Exception e) { SarahFileLog.L("[deinit] " + tag + " EX " + e.GetType().Name + ":" + e.Message + " @@ " + (e.StackTrace == null ? "" : e.StackTrace.Replace("\n", " / "))); }
+              }
+          
+              public static void EmulateInit(string tag)
+              {
+                  try
+                  {
+                      var t = typeof(AuntsHouse.UIExample.HouseUIExample);
+                      var hui = UnityEngine.Object.FindObjectOfType<AuntsHouse.UIExample.HouseUIExample>();
+                      if (hui == null) { SarahFileLog.L("[emul] " + tag + " hui=NULL"); return; }
+                      var cur0 = t.GetField("current", BF).GetValue(hui);
+                      if (cur0 != null) { SarahFileLog.L("[emul] " + tag + " skip cur=" + cur0.ToString()); return; }
+                      var mv = hui.mainMenuView;
+                      if (mv == null) { SarahFileLog.L("[emul] " + tag + " mv=NULL"); return; }
+                      var canvas = mv.GetComponentInParent<Canvas>();
+                      if (canvas == null) { SarahFileLog.L("[emul] " + tag + " canvas=NULL"); return; }
+                      canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                      t.GetField("canvasRoot", BF).SetValue(hui, canvas.transform);
+                      t.GetField("frame", BF).SetValue(hui, mv.transform);
+                      var frv = t.GetField("frame", BF).GetValue(hui);
+                      var rtv = t.GetField("canvasRoot", BF).GetValue(hui);
+                      SarahFileLog.L("[emul] " + tag + " set frame=" + (frv == null ? "null" : "ok") + " root=" + (rtv == null ? "null" : "ok"));
+                      mv.Bind(hui);
+                      hui.Show("Main menu");
+                      var cur = t.GetField("current", BF).GetValue(hui);
+                      SarahFileLog.L("[emul] " + tag + " after cur=" + (cur == null ? "null" : cur.ToString()));
+                  }
+                  catch (System.Exception e) { SarahFileLog.L("[emul] " + tag + " EX " + e.GetType().Name + ":" + e.Message + " @@ " + (e.StackTrace == null ? "" : e.StackTrace.Replace("\n", " / "))); }
+              }
+          }
+          
           public static class SarahRepl
           {
               private static string lastSig = "";
@@ -1423,6 +1516,10 @@ jobs:
                   else if (verb == "startnew") CmdMainMenu("StartNewGame");
                   else if (verb == "wire") CmdWire();
                   else if (verb == "load") CmdLoad(arg);
+                  else if (verb == "direct") SarahDirect.Try("cmd");
+                  else if (verb == "deinit") SarahDirect.DelegateInit("cmd");
+                  else if (verb == "emulate") SarahDirect.EmulateInit("cmd");
+                  else if (verb == "selftest") SarahDirect.ReflectSelf();
                   else if (verb == "help") SarahFileLog.L("[cmd] verbs: state screens init bind show <name> click <btn> toggle <obj> setactive <obj> <0|1> sample togprobe startnew wire load <scene>");
                   else SarahFileLog.L("[cmd] unknown verb: " + verb);
               }
@@ -1635,7 +1732,7 @@ jobs:
               {
                   try
                   {
-                      SarahFileLog.L("[SarahInputFix] boot v49 file=" + SarahFileLog.FilePath);
+                      SarahFileLog.L("[SarahInputFix] boot v50 file=" + SarahFileLog.FilePath);
                       if (!ulogHooked)
                       {
                           ulogHooked = true;
@@ -2047,6 +2144,9 @@ jobs:
                                       + " root=" + (fRoot.GetValue(ho3) == null ? "null" : "set")
                                       + " frame=" + (fFrame.GetValue(ho3) == null ? "null" : "set")
                                       + " gen=" + (fGen.GetValue(ho3) == null ? "null" : "set"));
+                                  try { SarahDirect.Try("auto"); } catch (System.Exception dx1) { SarahFileLog.L("[direct] auto EX " + dx1.GetType().Name + ":" + dx1.Message); }
+                                  try { SarahDirect.DelegateInit("auto"); } catch (System.Exception dx2) { SarahFileLog.L("[deinit] auto EX " + dx2.GetType().Name + ":" + dx2.Message); }
+                                  try { SarahDirect.EmulateInit("auto"); } catch (System.Exception dx3) { SarahFileLog.L("[emul] auto EX " + dx3.GetType().Name + ":" + dx3.Message); }
                                   if (vCur2 == null)
                                   {
                                       var showM = hType3.GetMethod("Show", F3);
@@ -3474,7 +3574,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V49-STAMP"; then echo "V48_STAMP=OK (SARAH-V49-STAMP found in APK global-metadata.dat)"; else echo "V48_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V50-STAMP"; then echo "V50_STAMP=OK (SARAH-V50-STAMP found in APK global-metadata.dat)"; else echo "V50_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
