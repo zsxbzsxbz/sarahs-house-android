@@ -140,6 +140,263 @@ jobs:
           cat proj/ExportedProject/ProjectSettings/ProjectVersion.txt
           df -h / /mnt 2>/dev/null || df -h
 
+      - name: v51 resolve decompiled C# source (artifact first; inline Cpp2IL fallback if missing)
+        id: v51_resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          DL=/mnt/work/decomp_dl
+          rm -rf "$DL"; mkdir -p "$DL"
+          OK=0
+          RUNS=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow il2cpp-decompile.yml --status success --limit 15 --json databaseId -q '.[].databaseId' 2>/dev/null || true)
+          echo "V51 decompile workflow runs: ${RUNS:-<none>}"
+          for RID in $RUNS; do
+            rm -rf "$DL"; mkdir -p "$DL"
+            if gh run download "$RID" --repo "$GITHUB_REPOSITORY" -n il2cpp-decompiled -D "$DL" 2>/dev/null; then
+              if [ -f "$DL/il2cpp-decompiled.zip" ]; then
+                echo "V51_DECOMP_ZIP=run$RID size=$(stat -c%s "$DL/il2cpp-decompiled.zip" 2>/dev/null || echo '?')"
+                OK=1; break
+              fi
+            fi
+            echo "  artifact not available for run $RID (expired after 7 days?)"
+          done
+          if [ "$OK" = "1" ]; then
+            mkdir -p "$DL/x"
+            unzip -q -o "$DL/il2cpp-decompiled.zip" -d "$DL/x"
+            D="$DL/x/decomp/Assembly-CSharp"
+            if [ ! -d "$D" ]; then
+              D=$(find "$DL/x" -maxdepth 4 -type d -name 'Assembly-CSharp' | head -1)
+            fi
+            if [ -n "$D" ] && [ -d "$D" ]; then
+              N=$(find "$D" -name '*.cs' | wc -l)
+              echo "V51_DECOMP_ACS=$D cs=$N"
+              if [ "$N" -gt 900 ]; then
+                echo "NEED_INLINE_DECOMP=0" >> "$GITHUB_ENV"
+                echo "DECOMP_ACS=$D" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            fi
+            echo "WARN: artifact downloaded but no usable Assembly-CSharp decomp dir inside"
+          fi
+          echo "V51: no usable il2cpp-decompiled artifact -> will run inline Cpp2IL fallback"
+          echo "NEED_INLINE_DECOMP=1" >> "$GITHUB_ENV"
+
+      - name: v51 inline decompile - setup .NET SDK (only if artifact missing)
+        if: env.NEED_INLINE_DECOMP == '1'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: v51 inline decompile - Cpp2IL dev + ilspycmd on Assembly-CSharp (only if artifact missing)
+        if: env.NEED_INLINE_DECOMP == '1'
+        env:
+          CPP2IL_SHA: 5dceb929917288f7a956618968da4a9a95e9978f
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full
+          mkdir -p /mnt/work/game
+          cd /mnt/work/game
+          rm -f ./*.7z
+          gh release download assets --repo "$GITHUB_REPOSITORY" --pattern "*.7z" --clobber
+          ls -la
+          7z x -y -oextracted ./*.7z | tail -3
+          GAME_DIR=$(dirname "$(find "$PWD/extracted" -name GameAssembly.dll -print -quit)")
+          echo "V51_GAME_DIR=$GAME_DIR"
+          cd /mnt/work
+          curl -fsSL --retry 5 -o cpp2il.tar.gz "https://github.com/SamboyCoding/Cpp2IL/archive/${CPP2IL_SHA}.tar.gz"
+          tar xzf cpp2il.tar.gz
+          SRC_DIR=/mnt/work/Cpp2IL-${CPP2IL_SHA}
+          dotnet build "$SRC_DIR/Cpp2IL/Cpp2IL.csproj" -c Release -f net10.0 2>&1 | tail -3
+          rm -rf /mnt/work/cpp2il_out
+          dotnet "$SRC_DIR/Cpp2IL/bin/Release/net10.0/Cpp2IL.dll" --game-path "$GAME_DIR" --output-as dll_il_recovery --output-to /mnt/work/cpp2il_out > /mnt/work/cpp2il_run.log 2>&1 || { tail -40 /mnt/work/cpp2il_run.log; exit 1; }
+          tail -6 /mnt/work/cpp2il_run.log | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-200 || true
+          ls -l /mnt/work/cpp2il_out/Assembly-CSharp.dll
+          dotnet tool install -g ilspycmd --version 10.0.1.8346 || dotnet tool update -g ilspycmd --version 10.0.1.8346
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          export DOTNET_ROLL_FORWARD=Major
+          rm -rf /mnt/work/decomp_inline && mkdir -p /mnt/work/decomp_inline
+          ilspycmd -p -lv CSharp9_0 -o /mnt/work/decomp_inline/Assembly-CSharp /mnt/work/cpp2il_out/Assembly-CSharp.dll > /mnt/work/decomp_inline.log 2>&1
+          N=$(find /mnt/work/decomp_inline/Assembly-CSharp -name '*.cs' | wc -l)
+          echo "V51_INLINE_DECOMP_CS=$N"
+          test "$N" -gt 900
+          rm -rf /mnt/work/game /mnt/work/cpp2il_out /mnt/work/cpp2il.tar.gz "$SRC_DIR" 2>/dev/null || true
+          echo "DECOMP_ACS=/mnt/work/decomp_inline/Assembly-CSharp" >> "$GITHUB_ENV"
+          df -h / /mnt 2>/dev/null || df -h
+
+      - name: v51 swap stub scripts with real decompiled C# (keep .meta) + 2 compile fixes + csc.rsp
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+          from collections import defaultdict
+
+          ACS = os.environ.get('DECOMP_ACS', '')
+          EXP = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp'
+          print('V51 DECOMP_ACS =', ACS)
+          if not ACS or not os.path.isdir(ACS):
+              raise SystemExit('V51 FATAL: decomp Assembly-CSharp dir missing (DECOMP_ACS=%r)' % ACS)
+          if not os.path.isdir(EXP):
+              raise SystemExit('V51 FATAL: export Assembly-CSharp dir missing: ' + EXP)
+
+          def list_cs(root):
+              out = []
+              for b, d, fs in os.walk(root):
+                  for f in fs:
+                      if f.lower().endswith('.cs'):
+                          out.append(os.path.relpath(os.path.join(b, f), root).replace(os.sep, '/'))
+              return out
+
+          decomp = list_cs(ACS)
+          exp = list_cs(EXP)
+          exp_set = set(exp)
+          print('V51 decomp .cs =', len(decomp), '| export stub .cs =', len(exp))
+
+          by_stem = defaultdict(list)
+          for r in exp:
+              by_stem[os.path.splitext(os.path.basename(r))[0].lower()].append(r)
+
+          def dotdir_to_slash(rel):
+              d = os.path.dirname(rel)
+              b = os.path.basename(rel)
+              d2 = d.replace('.', '/') if d else ''
+              return (d2 + '/' + b) if d2 else b
+
+          def tailscore(a, b):
+              pa = a.lower().split('/'); pb = b.lower().split('/')
+              n = 0
+              while n < len(pa) and n < len(pb) and pa[-1 - n] == pb[-1 - n]:
+                  n += 1
+              return n
+
+          mapped = {}
+          new_files = {}
+          unresolved = []
+          for r in sorted(decomp):
+              cand = dotdir_to_slash(r)
+              if cand in exp_set:
+                  mapped[cand] = r
+                  continue
+              stem = os.path.splitext(os.path.basename(r))[0].lower()
+              cs = [x for x in by_stem.get(stem, []) if x not in mapped]
+              if len(cs) == 1:
+                  mapped[cs[0]] = r
+                  continue
+              if len(cs) > 1:
+                  cs.sort(key=lambda x: -tailscore(x, cand))
+                  if tailscore(cs[0], cand) > tailscore(cs[1], cand):
+                      mapped[cs[0]] = r
+                      continue
+                  unresolved.append((r, 'multi:' + ','.join(cs[:4])))
+                  continue
+              new_files[cand] = r
+
+          print('V51 mapped over stubs =', len(mapped), '| new decomp files =', len(new_files), '| unresolved =', len(unresolved))
+          for r, why in unresolved[:40]:
+              print('  UNRESOLVED', r, '->', why)
+
+          for exp_rel, dec_rel in mapped.items():
+              with open(os.path.join(ACS, dec_rel), 'rb') as f:
+                  data = f.read()
+              with open(os.path.join(EXP, exp_rel), 'wb') as f:
+                  f.write(data)
+
+          for dest, dec_rel in new_files.items():
+              dst = os.path.join(EXP, dest)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              with open(os.path.join(ACS, dec_rel), 'rb') as f:
+                  data = f.read()
+              with open(dst, 'wb') as f:
+                  f.write(data)
+
+          leftover = [r for r in exp if r not in mapped]
+          print('V51 stubs not matched by any decomp file =', len(leftover))
+          for r in leftover[:60]:
+              print('  STUB_LEFT', r)
+
+          def find_by_name(root, name):
+              for b, d, fs in os.walk(root):
+                  if name in fs:
+                      return os.path.join(b, name)
+              return None
+
+          def rd(p):
+              with open(p, 'rb') as f:
+                  return f.read().decode('utf-8-sig', errors='ignore')
+
+          def wr(p, s):
+              with open(p, 'w', encoding='utf-8-sig') as f:
+                  f.write(s)
+
+          # ---- compile fix 1: URP 12.1 OnCameraPreCull takes `in CameraData` (decompiled has `[In] ref CameraData`) ----
+          p1 = find_by_name(EXP, 'ClothingOverlapTestFeature.cs')
+          print('V51 fix1 file =', p1)
+          if p1:
+              s = rd(p1)
+              for ln in s.splitlines():
+                  if 'OnCameraPreCull' in ln:
+                      print('  fix1 BEFORE:', ln.strip()[:160])
+              s2 = re.sub(r'\[In\]\s*ref\s+CameraData\s+(\w+)', r'in CameraData \1', s)
+              print('  fix1 changed =', s2 != s)
+              if s2 != s:
+                  wr(p1, s2)
+                  for ln in s2.splitlines():
+                      if 'OnCameraPreCull' in ln:
+                          print('  fix1 AFTER :', ln.strip()[:160])
+
+          # ---- compile fix 2: CS0051 internal method exposes private nested type -> make it private ----
+          p2 = find_by_name(EXP, 'CharOptionsContainer.cs')
+          print('V51 fix2 file =', p2)
+          if p2:
+              s = rd(p2)
+              s2 = re.sub(r'\binternal\s+static\s+void\s+_003CCharacterBounds_003Eg__IncludePoint_007C40_0\b',
+                          'private static void _003CCharacterBounds_003Eg__IncludePoint_007C40_0', s)
+              print('  fix2 changed =', s2 != s)
+              if s2 != s:
+                  wr(p2, s2)
+
+          # ---- csc.rsp: decompiled code contains `unsafe` ----
+          rsp = '/mnt/work/proj/ExportedProject/Assets/csc.rsp'
+          cur = ''
+          if os.path.exists(rsp):
+              cur = rd(rsp)
+          if '-unsafe' not in cur:
+              with open(rsp, 'a', encoding='utf-8') as f:
+                  if cur and not cur.endswith('\n'):
+                      f.write('\n')
+                  f.write('-unsafe\n')
+          print('V51 csc.rsp =', repr(rd(rsp)))
+
+          # ---- evidence: real bodies present ----
+          dm = find_by_name(EXP, 'DisclamerMenu.cs')
+          if dm:
+              t = rd(dm)
+              print('V51 DisclamerMenu.cs lines=%d has_loadScene=%s has_Quit=%s' % (t.count('\n'), 'loadScene' in t, 'Application.Quit' in t))
+          hui = find_by_name(EXP, 'HouseUIExample.cs')
+          if hui:
+              t = rd(hui)
+              print('V51 HouseUIExample.cs lines=%d AddListener=%d onClick=%d' % (t.count('\n'), t.count('AddListener'), t.count('onClick')))
+          print('V51_SWAP_DONE')
+          PYEOF
+
+      - name: v51 dump decompiled wiring evidence (HouseUIExample / DisclamerMenu / HousePreviewInput)
+        run: |
+          set -uo pipefail
+          S=/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp
+          for n in HouseUIExample.cs DisclamerMenu.cs HousePreviewInput.cs; do
+            F=$(find "$S" -name "$n" | head -1)
+            echo "=== $n -> ${F:-<missing>} lines=$(wc -l < "$F" 2>/dev/null || echo 0) bytes=$(wc -c < "$F" 2>/dev/null || echo 0) ==="
+            if [ -n "$F" ]; then
+              echo "AddListener=$(grep -c 'AddListener' "$F")  onClick=$(grep -c 'onClick' "$F")"
+              grep -n 'AddListener' "$F" | head -10 || true
+            fi
+          done
+          G=$(find "$S" -name 'HouseUIExample.cs' | head -1)
+          if [ -n "$G" ]; then echo '--- HouseUIExample.cs head 60 ---'; sed -n '1,60p' "$G"; fi
+
       - name: v44 dump HouseUIExample button wiring source excerpt
         run: |
           set -uo pipefail
@@ -213,47 +470,6 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as f:
               f.write('UNITY_EMAIL=' + e2 + '\n')
               f.write('UNITY_PASSWORD=' + p2 + '\n')
-          EOF
-
-      - name: Patch ClothingOverlapTestFeature.cs
-        run: |
-          python3 - <<'EOF'
-          import os
-          p = '/mnt/work/proj/ExportedProject/Assets/Scripts/Assembly-CSharp/AuntsHouse/Rendering/ClothingOverlapTestFeature.cs'
-          if not os.path.exists(p):
-              print('PATCH: file not found:', p)
-              raise SystemExit(0)
-          s = open(p, encoding='utf-8-sig').read()
-          lines = s.splitlines(keepends=True)
-          print('--- original lines 115-140 ---')
-          for i in range(114, min(140, len(lines))):
-              print('%d: %s' % (i + 1, lines[i]), end='')
-          idx = None
-          for i, l in enumerate(lines):
-              if 'OnCameraPreCull' in l:
-                  idx = i
-                  break
-          if idx is None:
-              print('PATCH: no OnCameraPreCull found, skip')
-          else:
-              start = idx
-              j = idx - 1
-              while j >= 0 and lines[j].strip().startswith('['):
-                  start = j
-                  j -= 1
-              k = idx
-              while k < len(lines) and '{' not in lines[k]:
-                  k += 1
-              depth = 0
-              end = k
-              for m in range(k, len(lines)):
-                  depth += lines[m].count('{') - lines[m].count('}')
-                  end = m
-                  if depth <= 0:
-                      break
-              open(p, 'w', encoding='utf-8-sig').write(''.join(lines[:start] + lines[end + 1:]))
-              print('PATCH: removed lines %d-%d (OnCameraPreCull override)' % (start + 1, end + 1))
-          print('PATCH: OnCameraPreCull occurrences left:', open(p, encoding='utf-8-sig').read().count('OnCameraPreCull'))
           EOF
 
       - name: Inject device bootstrap (v29 fix 60Hz-vsync vs 120Hz-refresh mismatch)
@@ -665,7 +881,7 @@ jobs:
 
           public class SarahDiagRunner : MonoBehaviour
           {
-              public const string BuildStamp = "SARAH-V50-STAMP-20261230";
+              public const string BuildStamp = "SARAH-V51-STAMP-20261230";
 
               private IEnumerator Start()
               {
@@ -3574,7 +3790,7 @@ jobs:
           strings /tmp/gm.dat | grep -q "SarahOrientationHelper"
           strings /tmp/gm.dat | grep -q "SarahDiagRunner"
           strings /tmp/gm.dat | grep -q "SarahDiagBootstrap"
-          if strings /tmp/gm.dat | grep -q "SARAH-V50-STAMP"; then echo "V50_STAMP=OK (SARAH-V50-STAMP found in APK global-metadata.dat)"; else echo "V50_STAMP=MISSING"; fi
+          if strings /tmp/gm.dat | grep -q "SARAH-V51-STAMP"; then echo "V51_STAMP=OK (SARAH-V51-STAMP found in APK global-metadata.dat)"; else echo "V51_STAMP=MISSING"; fi
           if strings /tmp/gm.dat | grep -q "HighDefinition"; then echo "V36_FILTER_STR=present-in-metadata"; else echo "V36_FILTER_STR=absent"; fi
           echo "--- apk md5 ---"
           md5sum "$APK" || true
