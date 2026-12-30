@@ -1,0 +1,119 @@
+=== df ===
+Filesystem            Size  Used Avail Use% Mounted on
+/dev/mapper/cow-root  145G   74G   71G  52% /
+/dev/mapper/cow-root  145G   74G   71G  52% /
+=== mem ===
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       1.1Gi       5.5Gi       129Mi       9.2Gi        14Gi
+Swap:           15Gi       385Mi        15Gi
+NAME           TYPE SIZE   USED PRIO
+/mnt/swapfile2 file  16G 385.6M   -1
+=== top-level (largest last) ===
+4.0K	/mnt/tmp
+24K	/opt
+232K	/mnt/docker
+2.9G	/home
+6.9G	/usr
+17G	/mnt/swapfile2
+20G	/var
+28G	/mnt/work
+=== /usr /opt /home breakdown ===
+4.0K	/usr/games
+4.0K	/usr/lib64
+8.0K	/opt/volume-initializer
+12K	/opt/containerd
+16M	/usr/lib32
+113M	/usr/sbin
+244M	/usr/libexec
+353M	/home/ubuntu
+1009M	/usr/bin
+1.3G	/usr/local
+1.9G	/usr/lib
+2.4G	/usr/share
+2.6G	/home/runner
+=== /usr/lib /usr/local breakdown ===
+5.5M	/usr/local/lib
+6.5M	/usr/lib/shim
+6.7M	/usr/lib/7zip
+8.1M	/usr/lib/systemd
+9.9M	/usr/lib/file
+11M	/usr/local/sessionmanagerplugin
+12M	/usr/lib/cgi-bin
+14M	/usr/lib/cargo
+14M	/usr/lib/git-core
+22M	/usr/lib/firmware
+23M	/usr/lib/grub
+24M	/usr/lib/udev
+56M	/usr/lib/python3.14
+63M	/usr/local/doc
+67M	/usr/local/include
+151M	/usr/lib/modules
+273M	/usr/lib/python3
+313M	/usr/local/share
+849M	/usr/local/bin
+1.3G	/usr/lib/x86_64-linux-gnu
+=== /mnt/work breakdown ===
+28G	/mnt/work
+=== Library breakdown ===
+4.0K	/mnt/work/proj/ExportedProject/Library/LastSceneManagerSetup.txt
+4.0K	/mnt/work/proj/ExportedProject/Library/LibraryFormatVersion.txt
+8.0K	/mnt/work/proj/ExportedProject/Library/AnnotationManager
+8.0K	/mnt/work/proj/ExportedProject/Library/ArtifactDB-lock
+8.0K	/mnt/work/proj/ExportedProject/Library/BuildSettings.asset
+8.0K	/mnt/work/proj/ExportedProject/Library/EditorUserBuildSettings.asset
+8.0K	/mnt/work/proj/ExportedProject/Library/InspectorExpandedItems.asset
+8.0K	/mnt/work/proj/ExportedProject/Library/MonoManager.asset
+8.0K	/mnt/work/proj/ExportedProject/Library/SceneVisibilityState.asset
+8.0K	/mnt/work/proj/ExportedProject/Library/SourceAssetDB-lock
+8.0K	/mnt/work/proj/ExportedProject/Library/SpriteAtlasDatabase.asset
+12K	/mnt/work/proj/ExportedProject/Library/TempArtifacts
+16K	/mnt/work/proj/ExportedProject/Library/ShaderCache.db
+24K	/mnt/work/proj/ExportedProject/Library/APIUpdater
+28K	/mnt/work/proj/ExportedProject/Library/ScriptMapper
+52K	/mnt/work/proj/ExportedProject/Library/PackageManager
+220K	/mnt/work/proj/ExportedProject/Library/Style.catalog
+448K	/mnt/work/proj/ExportedProject/Library/Search
+688K	/mnt/work/proj/ExportedProject/Library/PackageCache
+1.9M	/mnt/work/proj/ExportedProject/Library/ScriptAssemblies
+12M	/mnt/work/proj/ExportedProject/Library/SourceAssetDB
+17M	/mnt/work/proj/ExportedProject/Library/ShaderCache
+53M	/mnt/work/proj/ExportedProject/Library/ArtifactDB
+2.9G	/mnt/work/proj/ExportedProject/Library/Artifacts
+15G	/mnt/work/proj/ExportedProject/Library/Bee
+=== docker ===
+232K	/mnt/docker
+20G	/var/lib/containerd
+DockerRootDir=/mnt/docker
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          1         0         20.47GB   20.47GB (99%)
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+=== where is the rest? (v27) ===
+15M	/usr/share/ieee-data
+17M	/usr/share/i18n
+19M	/usr/share/icons
+32M	/usr/share/python-babel-localedata
+36M	/usr/share/fonts
+45M	/usr/share/vim
+58M	/usr/share/java
+69M	/usr/share/ri
+95M	/usr/share/kotlinc
+148M	/usr/share/gradle-9.9.4
+584M	/usr/share/az_15.6.1
+1.2G	/usr/share/dotnet
+8.0K	/tmp/systemd-private-aa79554533bf46c89a3d0916f8c7e116-polkit.service-PD250N
+8.0K	/tmp/systemd-private-aa79554533bf46c89a3d0916f8c7e116-systemd-logind.service-RlXJTo
+24K	/home/runner/.docker
+28K	/tmp/NuGetScratchrunner
+308K	/home/runner/.cache
+2.2M	/home/runner/.nvm
+13M	/root
+21M	/home/runner/.cargo
+36M	/home/runner/work
+120M	/home/runner/.game-ci
+134M	/home/runner/.local
+195M	/home/runner/.dotnet
+624M	/home/runner/.rustup
+681M	/home/runner/.nuget
+766M	/home/runner/actions-runner
